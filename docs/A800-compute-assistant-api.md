@@ -1,0 +1,97 @@
+# M-12：算力助手（自然语言问答与受控动作）
+
+助手把自然语言问题映射到已有只读接口和两个已授权的写动作，**不新开业务通道**：卡组、申请、作业、流程、队列、告警、治理和追溯仍由原服务返回，助手只做意图识别、参数提取和事实复述。
+
+业务库无新增迁移；平台库仍为 V9。
+
+## 接口与权限
+
+| 接口 | 权限 | 行为 |
+|---|---|---|
+| POST /api/compute/assistant/ask | ADMIN / EDITOR / REVIEWER / VIEWER | 提问，只读；不会改变任何调度事实 |
+| POST /api/compute/assistant/actions | ADMIN / EDITOR | 停止流程或取消申请，必须 `confirm=true` |
+
+```json
+// 提问
+{"question":"申请 3 的状态"}
+// 停止（二次确认）
+{"intent":"STOP_WORKFLOW","id":2,"confirm":true}
+```
+
+`ask` 的问题最长 500 字符。业务错误沿用 HTTP 200、`code=500`；匿名 401；角色不允许写操作 403。
+
+## 意图与工具
+
+| 意图 | 识别要点 | 调用的后端能力 | 额外权限 |
+|---|---|---|---|
+| `GROUPS` | 卡组、资源、空闲、占用、显卡 | 卡组查询（含实际持有、待生效预留、不可分配原因） | 资源查询 |
+| `REQUEST` | 申请 + 编号 | 申请详情与作业历史 | 申请查询（VIEWER 不可） |
+| `WORKFLOW` | 流程 + 编号 | 流程详情与动作摘要 | 流程查询 |
+| `JOB` | 作业 + 编号 | 作业详情、所属申请与受管流程 | 申请查询 |
+| `QUEUE` | 队列、排队、队首 | 待调度队列（位置、目标、原因） | 队列查询 |
+| `ALERTS` | 告警、未读、异常 | 告警列表与未读数 | 动作回执查询 |
+| `GOVERNANCE` | 治理、数据质量、问题 | 治理问题列表 | 证据查询 |
+| `TRACE` | 追溯、证据链、决策、快照 | 申请 11 段证据链 | 申请查询（VIEWER 不可） |
+| `STOP_WORKFLOW` | 停止、中止、停掉 | 仅生成待确认动作 | 助手写权限 |
+| `CANCEL_REQUEST` | 取消 + 编号 | 仅生成待确认动作 | 助手写权限 |
+
+编号只从问题里提取，缺失时返回“请提供编号”，不猜测、不默认最近一单。助手调用每个工具前按 M-16 权限目录检查角色；无权时返回 `DENIED` 说明，不返回任何业务字段。写动作在 `ask` 阶段只返回 `needsConfirmation=true`，真正执行必须再调用 `actions` 并显式确认。
+
+## 返回结构
+
+```json
+{
+  "question": "流程 2 的进度",
+  "intent": "WORKFLOW",
+  "params": {"id": 2},
+  "answer": "流程 #2 当前步骤 RUNNING，状态 RUNNING，恢复状态 WAIT_RESOURCE，共 1 个动作。步骤推进以流程记录和动作回执为准。",
+  "facts": {"id": 2, "step": "RUNNING", "status": "RUNNING", "actions": []},
+  "citations": [{"kind": "WORKFLOW", "id": 2}, {"kind": "DECISION", "id": 2}],
+  "needsConfirmation": false,
+  "action": null,
+  "llm": "RULE",
+  "authorizesExecution": false
+}
+```
+
+- `answer` 只复述 `facts` 里的后端字段；批准、启动、恢复等结论一律以正式决策和账本为准，助手不做推断。
+- `citations` 给出申请、作业、流程、决策、快照、告警或问题编号，可回到追溯页逐段核对。
+- `llm` 取值：`RULE`（规则命中）、`LLM`（模型仅做意图分类）、`LLM_FALLBACK`（模型输出不可用已回退）、`DISABLED`（未配置 Key，规则未命中时直接澄清）。
+- `authorizesExecution` 固定为 `false`。
+
+## 大模型只做分类
+
+- 仅在确定性规则未命中且配置了 Key 时调用一次，调用类型 `COMPUTE_INTENT`，默认 8 秒超时（`deepseek.call-timeouts.COMPUTE_INTENT`）。
+- 系统提示要求只输出 `{"intent":"...","id":数字或null}`，意图必须落在上表枚举内；编号必须是正整数，缺失或越界即判定失败。
+- 模型输出不进入答案正文，不生成业务事实；解析失败、超时、无 Key 都回到确定性澄清话术。
+- 医疗提示词和医疗路由不参与：算力模式已隔离 `/api/cs`、`/api/knowledge`、`/api/llm/log` 等入口，助手使用独立提示词。
+
+## 写动作边界
+
+`actions` 只支持 `STOP_WORKFLOW` 和 `CANCEL_REQUEST`：
+
+- `STOP_WORKFLOW` 调用流程停止接口，只把流程标记为请求退出；是否回收以流程推进、停机确认和账本为准，不直接改分配或持有。
+- `CANCEL_REQUEST` 若申请已有受管流程则走流程取消，否则走 N-01 的申请取消；仍受 N-01 的“已进入调度不可直接取消”限制。
+- 没有新增“助手专用”数据库写语句，也没有跳过通知、健康检查或恢复责任的入口。
+
+## 调用示例
+
+```powershell
+$baseUrl = 'http://127.0.0.1:18080'
+$headers = @{ Authorization = "Bearer $token" }
+$ask = @{ question = '卡组状态' } | ConvertTo-Json
+Invoke-RestMethod -Uri "$baseUrl/api/compute/assistant/ask" -Method Post -Headers $headers -ContentType 'application/json' -Body $ask
+
+$stop = @{ intent = 'STOP_WORKFLOW'; id = 2; confirm = $true } | ConvertTo-Json
+Invoke-RestMethod -Uri "$baseUrl/api/compute/assistant/actions" -Method Post -Headers $headers -ContentType 'application/json' -Body $stop
+```
+
+## 页面
+
+`/compute/assistant`「算力助手」：示例问题、问题输入、意图标签、事实回答、依据编号、结构化事实折叠区，以及写动作的二次确认按钮。所有角色可见；VIEWER / REVIEWER 只会收到只读回答，确认按钮不会出现，后端写接口仍返回 403。
+
+## 验证
+
+- `ComputeAssistantRouterTest` 4 项：只读意图、写动作优先于只读意图、缺编号要求补充、无关问题回退示例。
+- `ComputeBWorkflowHttpTest` 增加真实 HTTP 用例：卡组、流程、追溯提问返回对应意图与编号；无关问题返回澄清；停止请求在未确认时返回 500 且不改状态，确认后执行；VIEWER 查申请返回 `DENIED`，写动作 403；匿名 401；所有回答 `authorizesExecution=false`。
+- 前端 `vite build` 通过。模型未配置 Key 时只走规则路由，不影响页面与接口。

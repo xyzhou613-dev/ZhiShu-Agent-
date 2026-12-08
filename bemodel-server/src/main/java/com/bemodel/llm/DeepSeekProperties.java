@@ -29,7 +29,7 @@ public class DeepSeekProperties {
      * 代码内置默认（yml 可覆盖任意键，Spring Boot 对可变 Map 做合并绑定）：
      * MAPPING_SUGGEST 的提示词随「全量已发布概念×属性」增长，试点实测 26.1s 逼近全局 30s。
      */
-    private Map<String, Integer> callTimeouts = new HashMap<>(Map.of("MAPPING_SUGGEST", 90));
+    private Map<String, Integer> callTimeouts = new HashMap<>(Map.of("MAPPING_SUGGEST", 90, "COMPUTE_INTENT", 8));
 
     /** 按 callType 覆盖输出上限；未配置回落 maxTokens */
     private Map<String, Integer> callMaxTokens = new HashMap<>();

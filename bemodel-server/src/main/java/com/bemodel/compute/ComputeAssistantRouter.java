@@ -1,0 +1,102 @@
+package com.bemodel.compute;
+
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * M-12 算力助手意图路由（确定性优先）。
+ *
+ * <p>只把自然语言映射到固定的只读工具和两个受控写动作，不接受自由 SQL、脚本或任意接口名。
+ * 规则未命中时才交给 LLM 分类，LLM 只能从同一组枚举里选，并必须给出可校验的数字编号；
+ * 任何解析失败都退回“请补充信息”，不猜测编号，也不根据问题内容生成业务事实。</p>
+ */
+final class ComputeAssistantRouter {
+
+    record Parsed(String intent, Long id, String clarify) {
+        boolean needsId() {
+            return "REQUEST".equals(intent) || "TRACE".equals(intent) || "WORKFLOW".equals(intent)
+                    || "JOB".equals(intent) || "STOP_WORKFLOW".equals(intent) || "CANCEL_REQUEST".equals(intent);
+        }
+    }
+
+    static final String UNKNOWN = "UNKNOWN";
+    private static final Pattern NUMBER = Pattern.compile("#?\\s*(\\d{1,9})");
+
+    private ComputeAssistantRouter() {
+    }
+
+    static Parsed parse(String question) {
+        String q = question == null ? "" : question.trim();
+        if (q.isEmpty()) return clarify("请先描述要查询的内容，例如“卡组状态”“申请 3 的状态”“流程 2 的进度”。");
+
+        Parsed action = parseAction(q);
+        if (action != null) return action;
+
+        String lower = q.toLowerCase(Locale.ROOT);
+        if (has(q, "追溯", "证据链", "决策", "快照", "依据")) {
+            Long id = numberAfter(q, "申请", "单号", "追溯", "编号");
+            return id == null ? clarify("请提供要追溯的申请编号，例如“追溯申请 3”。") : new Parsed("TRACE", id, null);
+        }
+        if (has(q, "流程", "进度", "步骤")) {
+            Long id = numberAfter(q, "流程", "步骤", "编号");
+            return id == null ? clarify("请提供流程编号，例如“流程 2 的进度”。") : new Parsed("WORKFLOW", id, null);
+        }
+        if (has(q, "作业", "任务")) {
+            Long id = numberAfter(q, "作业", "任务", "编号");
+            return id == null ? clarify("请提供作业编号，例如“作业 2 的状态”。") : new Parsed("JOB", id, null);
+        }
+        if (has(q, "申请", "单子", "工单")) {
+            Long id = numberAfter(q, "申请", "单子", "工单", "编号");
+            return id == null ? clarify("请提供申请编号，例如“申请 3 的状态”。") : new Parsed("REQUEST", id, null);
+        }
+        if (has(q, "队列", "排队", "队首", "等待调度")) return new Parsed("QUEUE", null, null);
+        if (has(q, "告警", "预警", "异常", "未读")) return new Parsed("ALERTS", null, null);
+        if (has(q, "治理", "数据质量", "质量问题", "不合格", "问题")) return new Parsed("GOVERNANCE", null, null);
+        if (has(q, "卡组", "资源", "空闲", "占用", "显卡", "卡", "gpu")) return new Parsed("GROUPS", null, null);
+        if (lower.isBlank()) return clarify("请先描述要查询的内容。");
+        return clarify("暂未识别这个问题。可以问：卡组状态、申请 N 的状态、作业 N 的状态、流程 N 的进度、队列、告警、治理问题、追溯申请 N。");
+    }
+
+    /** 写动作必须先匹配，避免“停止流程 2”被流程查询吃掉。 */
+    private static Parsed parseAction(String q) {
+        if (has(q, "停止", "中止", "停掉", "结束流程")) {
+            Long id = numberAfter(q, "流程", "作业", "停止", "中止", "编号");
+            id = id == null ? firstNumber(q) : id;
+            return id == null ? clarify("请提供要停止的流程编号，例如“停止流程 2”。") : new Parsed("STOP_WORKFLOW", id, null);
+        }
+        if (has(q, "取消")) {
+            Long id = numberAfter(q, "申请", "流程", "取消", "编号");
+            id = id == null ? firstNumber(q) : id;
+            return id == null ? clarify("请提供要取消的申请编号，例如“取消申请 3”。") : new Parsed("CANCEL_REQUEST", id, null);
+        }
+        return null;
+    }
+
+    private static boolean has(String text, String... keywords) {
+        for (String keyword : keywords) if (text.contains(keyword)) return true;
+        return false;
+    }
+
+    /** 取关键词后 0～3 个字符内最近的一个数字，避免把别的编号当成本条目的编号。 */
+    private static Long numberAfter(String text, String... keywords) {
+        for (String keyword : keywords) {
+            int at = text.indexOf(keyword);
+            if (at < 0) continue;
+            Matcher matcher = NUMBER.matcher(text);
+            if (matcher.find(at + keyword.length()) && matcher.start() - (at + keyword.length()) <= 3) {
+                return Long.parseLong(matcher.group(1));
+            }
+        }
+        return null;
+    }
+
+    private static Long firstNumber(String text) {
+        Matcher matcher = NUMBER.matcher(text);
+        return matcher.find() ? Long.parseLong(matcher.group(1)) : null;
+    }
+
+    private static Parsed clarify(String question) {
+        return new Parsed(UNKNOWN, null, question);
+    }
+}

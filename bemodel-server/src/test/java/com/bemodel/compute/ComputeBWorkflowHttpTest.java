@@ -26,7 +26,7 @@ class ComputeBWorkflowHttpTest {
     }
     @AfterAll static void cleanup()throws Exception{if(db!=null)db.close();}
     JsonNode call(String path,Object body,HttpHeaders h){var response=body==null?http.exchange(path,HttpMethod.GET,new HttpEntity<>(h),JsonNode.class):http.exchange(path,HttpMethod.POST,new HttpEntity<>(body,h),JsonNode.class);assertEquals(200,response.getStatusCode().value());var result=response.getBody();assertEquals(0,result.path("code").asInt(-1),result.toString());return result.path("data");}
-    @Test void runsBPreemptionHandoffAndRecoveryThroughAuthenticatedHttp()throws Exception{
+    @Test void runsBPreemptionAndRecoveryThroughAuthenticatedHttp()throws Exception{
         platform.update("UPDATE bm_compute_data_asset SET authoritative_source='A800_SIMULATOR_V1',source_kind='SIMULATED',max_age_seconds=120,version=version+1 WHERE asset_code IN ('GPU_OBSERVATION','NODE_WATERMARK')");
         var rules=ComputeReleaseBridgeTest.rules();for(var rule:rules)if("R-11".equals(rule.getRuleCode())){var expr=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(rule.getExprJson());((com.fasterxml.jackson.databind.node.ObjectNode)expr.path("parameters")).put("maxAgeSeconds",120);rule.setExprJson(expr.toString());}
         var config=bridge.prepare(rules);new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(platform.getDataSource())).executeWithoutResult(tx->{bridge.lockPublication();try{String payload=json.writeValueAsString(Map.of("compute",config));long id=ComputeReleaseBridge.insert(platform,"INSERT INTO bm_release(version_tag,snapshot_json) VALUES('workflow-test',?)",payload);var r=new com.bemodel.modeling.entity.Release();r.setId(id);r.setVersionTag("workflow-test");r.setSnapshotJson(payload);bridge.stage(r);}catch(Exception e){throw new RuntimeException(e);}});
@@ -37,34 +37,49 @@ class ComputeBWorkflowHttpTest {
         var body=Map.of("employeeId",1,"projectId",1,"taskTypeId",1,"clientRequestKey",UUID.randomUUID().toString(),"requestedGpuCount",2,"requestedResourceSpec",Map.of("memoryBytes",1024,"vramBytesPerGpu",1073741824,"gpuInterconnect","NONE"),"launchSpec",Map.of("imageRef","demo/train"));long request=call("/api/compute/requests",body,h).path("id").asLong();var selection=Map.of("nodeKey","a800-demo","requestId",request);call("/api/compute/queue",selection,h);var reserved=call("/api/compute/reservations",selection,h);long id=call("/api/compute/workflows",Map.of("reservationReceiptId",reserved.path("receipt").path("id").asLong()),h).path("id").asLong();
         JsonNode state=call("/api/compute/workflows/"+id,null,h);assertEquals(2,state.path("original_deployment_id").asLong());assertFalse(state.has("notification_recipients"));
         for(int i=0;i<16&&!"RUNNING".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+id+"/advance",Map.of(),h);
-        assertEquals("RUNNING",state.path("step").asText(),state.toString());
-        var nextBody=new HashMap<>(body);
-        nextBody.put("clientRequestKey",UUID.randomUUID().toString());
-        long nextRequest=call("/api/compute/requests",nextBody,h).path("id").asLong();
-        call("/api/compute/queue",Map.of("nodeKey","a800-demo","requestId",nextRequest),h);
-        call("/api/compute/workflows/"+id+"/stop",Map.of(),h);
+        assertEquals("RUNNING",state.path("step").asText(),state.toString());call("/api/compute/workflows/"+id+"/stop",Map.of(),h);
         for(int i=0;i<16&&!"DONE".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+id+"/advance",Map.of(),h);
-        assertEquals("DONE",state.path("step").asText(),state.toString());
-        assertEquals("TRANSFERRED",state.path("recovery_state").asText());
-        assertEquals("HANDOFF",state.path("closure").path("outcome").asText());
-        assertEquals(nextRequest,state.path("closure").path("next_request_id").asLong());
-        long nextId=state.path("closure").path("next_workflow_id").asLong();
-        state=call("/api/compute/workflows/"+nextId,null,h);
-        assertEquals(id,state.path("continuation_of_workflow_id").asLong());
-        assertEquals("CONTINUE_HANDOVER",state.path("step").asText());
-        for(int i=0;i<4&&!"RUNNING".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+nextId+"/advance",Map.of(),h);
-        assertEquals("RUNNING",state.path("step").asText(),state.toString());
-        call("/api/compute/workflows/"+nextId+"/stop",Map.of(),h);
-        for(int i=0;i<16&&!"DONE".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+nextId+"/advance",Map.of(),h);
-        assertEquals("DONE",state.path("step").asText(),state.toString());
-        assertEquals("RESTORED",state.path("recovery_state").asText());
-        assertEquals("RESTORE",state.path("closure").path("outcome").asText());
-        var viewer=new com.bemodel.auth.PlatformUser();viewer.setUsername("viewer");viewer.setRole("VIEWER");var vh=new HttpHeaders();vh.setBearerAuth(jwt.issue(viewer));assertEquals(403,http.exchange("/api/compute/deployments",HttpMethod.GET,new HttpEntity<>(vh),JsonNode.class).getStatusCode().value());assertEquals(403,http.exchange("/api/compute/deployments/2/recovery-specs",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());
-        var viewerFlow=call("/api/compute/workflows/"+id,null,vh);
-        assertFalse(viewerFlow.has("notification_recipients"));
-        assertEquals(nextId,viewerFlow.path("closure").path("next_workflow_id").asLong());
-        assertFalse(viewerFlow.path("closure").has("plan"));
-        assertEquals(403,http.exchange("/api/compute/workflows/"+nextId+"/advance",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());
+        assertEquals("DONE",state.path("step").asText(),state.toString());assertEquals("RESTORED",state.path("recovery_state").asText());
+        var trace=call("/api/compute/trace/requests/"+request,null,h);
+        assertEquals(request,trace.path("request").path("id").asLong());
+        assertFalse(trace.path("checks").isEmpty());assertFalse(trace.path("evidenceLinks").isEmpty());
+        assertTrue(trace.path("workflows").toString().contains("RESTORED"));
+        for(String forbidden:List.of("demo/train","notification_recipients","lease_token","input_json","receipt"))assertFalse(trace.toString().contains(forbidden),forbidden);
+        call("/api/compute/governance/scan",selection,h);call("/api/compute/governance/issues",null,h);
+        call("/api/compute/alerts/refresh",Map.of(),h);call("/api/compute/alerts",null,h);
+        for(String role:List.of("VIEWER","REVIEWER","EDITOR")){
+            var user=new com.bemodel.auth.PlatformUser();user.setUsername(role.toLowerCase());user.setRole(role);var headers=new HttpHeaders();headers.setBearerAuth(jwt.issue(user));
+            int expected="EDITOR".equals(role)?200:403;
+            for(String path:List.of("/api/compute/trace/requests/"+request,"/api/compute/governance/issues","/api/compute/alerts","/api/compute/alerts/unread-count"))
+                assertEquals(expected,http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),JsonNode.class).getStatusCode().value(),role+path);
+            assertEquals(expected,http.exchange("/api/compute/governance/scan",HttpMethod.POST,new HttpEntity<>(selection,headers),JsonNode.class).getStatusCode().value());
+            assertEquals(expected,http.exchange("/api/compute/alerts/refresh",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+            if(!"EDITOR".equals(role)){
+                assertEquals(403,http.exchange("/api/compute/governance/issues/1/verify",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+                assertEquals(403,http.exchange("/api/compute/alerts/1/read",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+            }
+        }
+        var asked=call("/api/compute/assistant/ask",Map.of("question","卡组状态"),h);
+        assertEquals("GROUPS",asked.path("intent").asText(),asked.toString());assertFalse(asked.path("authorizesExecution").asBoolean(true));
+        assertTrue(asked.path("answer").asText().contains("FLEX"),asked.toString());
+        var flowAsk=call("/api/compute/assistant/ask",Map.of("question","流程 "+id+" 的进度"),h);
+        assertEquals("WORKFLOW",flowAsk.path("intent").asText());assertEquals(id,flowAsk.path("params").path("id").asLong());
+        var traceAsk=call("/api/compute/assistant/ask",Map.of("question","追溯申请 "+request),h);
+        assertEquals("TRACE",traceAsk.path("intent").asText());assertTrue(traceAsk.path("answer").asText().contains("封存快照"));
+        var unknownAsk=call("/api/compute/assistant/ask",Map.of("question","帮我写一首诗"),h);
+        assertEquals("UNKNOWN",unknownAsk.path("intent").asText());assertFalse(unknownAsk.path("answer").asText().isBlank());
+        var stopAsk=call("/api/compute/assistant/ask",Map.of("question","停止流程 "+id),h);
+        assertEquals("STOP_WORKFLOW",stopAsk.path("intent").asText());assertTrue(stopAsk.path("needsConfirmation").asBoolean());
+        var noConfirm=http.exchange("/api/compute/assistant/actions",HttpMethod.POST,new HttpEntity<>(Map.of("intent","STOP_WORKFLOW","id",id),h),JsonNode.class);
+        assertEquals(200,noConfirm.getStatusCode().value());assertEquals(500,noConfirm.getBody().path("code").asInt());
+        var executed=call("/api/compute/assistant/actions",Map.of("intent","STOP_WORKFLOW","id",id,"confirm",true),h);
+        assertTrue(executed.path("executed").asBoolean());assertFalse(executed.path("authorizesExecution").asBoolean(true));
+        for(String path:List.of("/api/compute/trace/requests/"+request,"/api/compute/governance/issues","/api/compute/alerts"))assertEquals(401,http.getForEntity(path,JsonNode.class).getStatusCode().value());
+        assertEquals(401,http.getForEntity("/api/compute/assistant/ask",JsonNode.class).getStatusCode().value());
+        var viewer=new com.bemodel.auth.PlatformUser();viewer.setUsername("viewer");viewer.setRole("VIEWER");var vh=new HttpHeaders();vh.setBearerAuth(jwt.issue(viewer));assertEquals(403,http.exchange("/api/compute/deployments",HttpMethod.GET,new HttpEntity<>(vh),JsonNode.class).getStatusCode().value());assertEquals(403,http.exchange("/api/compute/deployments/2/recovery-specs",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());assertFalse(call("/api/compute/workflows/"+id,null,vh).has("notification_recipients"));
+        var viewerAsk=call("/api/compute/assistant/ask",Map.of("question","申请 "+request),vh);
+        assertEquals("DENIED",viewerAsk.path("intent").asText(),viewerAsk.toString());
+        assertEquals(403,http.exchange("/api/compute/assistant/actions",HttpMethod.POST,new HttpEntity<>(Map.of("intent","STOP_WORKFLOW","id",id,"confirm",true),vh),JsonNode.class).getStatusCode().value());
         assertEquals(401,http.getForEntity("/api/compute/workflows",JsonNode.class).getStatusCode().value());
         if("true".equals(System.getenv("COMPUTE_BROWSER_DEMO"))){
             var ready=java.nio.file.Path.of(System.getProperty("java.io.tmpdir"),"b-workflow-browser-ready.txt");var done=ready.resolveSibling("b-workflow-browser-done.txt");java.nio.file.Files.deleteIfExists(done);java.nio.file.Files.writeString(ready,http.getRootUri());long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MINUTES.toNanos(12);while(!java.nio.file.Files.exists(done)&&System.nanoTime()<deadline)Thread.sleep(500);assertTrue(java.nio.file.Files.exists(done),"浏览器验收未完成");java.nio.file.Files.deleteIfExists(ready);

@@ -10,6 +10,7 @@
       </div>
       <el-menu :default-active="activeMenu" router class="bm-menu">
         <el-menu-item v-if="computeMode" index="/compute/overview"><el-icon><Platform /></el-icon><span>资源总览</span></el-menu-item>
+        <el-menu-item v-if="computeMode" index="/compute/assistant"><el-icon><ChatDotRound /></el-icon><span>算力助手</span></el-menu-item>
         <el-menu-item v-if="computeMode" index="/compute"><el-icon><Platform /></el-icon><span>算力工作台</span></el-menu-item>
         <template v-if="computeMode && canManageCompute">
           <el-menu-item index="/compute/governance">算力数据治理</el-menu-item>
