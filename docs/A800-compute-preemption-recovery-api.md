@@ -1,8 +1,8 @@
-# B 组两卡抢占与原部署恢复（模拟）
+# B 组两卡抢占、接续与原部署恢复（模拟）
 
-业务基线为《A800 算力本体评审稿 v0.7》，基础表沿用数据库 v0.2。本次扩展已有 N-11 推进器、N-07 正式预留、N-12 动作和 N-13 持久模拟器，支持 B 组两卡训练抢占常驻部署，退出后按原修订恢复。空闲 FLEX 单卡仍走原路径。
+业务基线为《A800 算力本体评审稿 v0.7》，基础表沿用数据库 v0.2。本次扩展已有 N-11 推进器、N-07 正式预留、N-12 动作和 N-13 持久模拟器，支持 B 组两卡训练抢占常驻部署。训练退出后优先让位给合格队首，最终按首次固定的修订恢复部署。空闲 FLEX 单卡仍走原路径。
 
-这不是完整 N-09、N-14、N-15：只接通恢复和等待路径；存在 B 组待仲裁候选时明确阻断，不能用“没有实现让位”作为直接恢复的理由。没有真实 GPU、容器、消息平台调用。
+N-09 的让位、恢复和等待资源三条路径覆盖 B 组模拟。其他卡组的收尾策略、N-14 完整事件闭环、N-15 全部异常补偿和真实执行接入仍待实现。
 
 ## 与原文档、样例的差异
 
@@ -10,7 +10,7 @@
 - 原 RESTORE 投影因缺少每卡显存、互联需求而返回 `UNKNOWN_RESTORE_GPU_REQUIREMENTS`。现在仅在显式引用新的恢复需求登记时才进行完整检查；没有登记的旧调用仍返回未知。
 - 样例模型 B 已配置 `preemptible=true`，实际开放持有指向 `deployment_revision=2`。该修订有内存、临时盘和持久盘需求，但缺少恢复 GPU 需求及 harness 责任。V15 不补造这些历史字段，必须由负责人为未来执行显式登记。登记中的 NONE 表示**没有互联要求**，不表示已探测出组互联能力。NVLINK / PCIE 在当前硬件能力未登记时明确阻断。
 - 样例申请 1 的旧分配没有新的 N-07 正式回执，不能冒充可执行回执或自动抢占。共享库中的旧预留、观测和规则不在本次开发中修改。隔离测试单独清理自己的教学预留后创建新申请。
-- V15 在 v0.2 基础表上增加 `deployment_recovery_spec`、`compute_restore_reservation`，并扩展现有 workflow_run；最新业务表数为 46。不是重新生成 v0.2 表，也不重写历史流程、修订、发布快照。
+- V15 在 v0.2 基础表上增加 `deployment_recovery_spec`、`compute_restore_reservation`，并扩展现有 workflow_run；最新业务表数为 46。V16 在流程表增加可为空的前序流程外键，并用唯一键保证每个流程最多产生一个接续流程。历史记录保持原值，业务表数量仍为 46。
 - 旧单卡说明曾将“启动失败后保留 APPROVED”描述为可直接 N-01 重试，与源码不符：N-01 仍要求原作业无执行流程记录。因此本次失败训练会先完成退出和恢复，不自动生成后续训练；已有流程的失败作业重试限制保持，原说明已修正。N-12 的管理员安全重试针对原执行动作，两者不能混淆。
 
 ## 恢复依据与接口
@@ -47,17 +47,56 @@ revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订�
 | HANDOVER | 锁节点、各组、申请、作业、流程，重新核验原 hold、预留指针、原批准规则集合、R-05、健康、容量和证据；原部署退出且两卡现场空闲后，原 hold 关闭、训练 OCCUPIED、新 hold 和组指针在一个事务提交 |
 | START_JOB / RUNNING | 复用已有训练动作与停止请求；重复推进不重复启动 |
 | STOP_JOB / RELEASE | 退出确认后才关闭训练 hold、释放分配并归档作业；流程继续，恢复责任保持 OWED |
-| RESTORE_CHECK | 刷新并检查队列；有 B 组或归属未知的 WAITING 候选，返回 QUEUE_ARBITRATION_REQUIRED。没有候选时按原修订及固定需求执行恢复投影、R-06 / R-15 / R-03 / R-11，并写正式 CLOSURE 决策及逐条检查 |
+| RESTORE_CHECK | 按当前生效集合和最新服务端观测重评队列，只尝试重评后的 B 组队首。合格则在同一事务写正式预留、CLOSURE 决策和接续流程。否则记录原因，再按固定修订执行恢复检查或进入等待资源 |
+| CONTINUE_HANDOVER | 接续流程重新确认原部署仍在停服状态、新预留和现场可用，然后把 PENDING 分配转为 OCCUPIED。下一步通过已有动作日志启动训练 |
 | RESTORE | 通过后先保留原组及恢复容量；发送前再次核验整组健康、容量与现场。通过 N-12 恢复原修订；未知结果保留预留并只查询原操作；成功后转换为原部署的实际 hold |
 | HEALTH_CHECK | 恢复成功后检查健康，失败不能接流量 |
 | RESUME_TRAFFIC / RESTORED_NOTICE | 确认接流量后恢复状态为 RESTORED，再向固定对象发送恢复通知；通知未确认时进度保留 |
 | DONE | 整条责任处理完成；重复推进不产生新动作或新持有 |
 
-详情增加 original_deployment_id、original_hold_id、restore_revision_id、restore_spec_id、recovery_state、last_closure_decision_id。OWED 为尚待恢复；WAITING 为等待资源或仲裁；RESTORING 为恢复资源已保留；CHECKING 为部署已启动但仍待健康和接流量；RESTORED 表示恢复及接流量已确认；NOT_REQUIRED 表示撤销发生在未改变原部署时。训练结束不等于流程完成。
+详情增加 original_deployment_id、original_hold_id、restore_revision_id、restore_spec_id、recovery_state、last_closure_decision_id。OWED 为尚待恢复；WAITING 为等待资源；TRANSFERRED 为责任已交给接续流程；RESTORING 为恢复资源已保留；CHECKING 为部署已启动但仍待健康和接流量；RESTORED 表示恢复及接流量已确认；NOT_REQUIRED 表示撤销发生在未改变原部署时。训练结束不等于流程完成。
 
-`last_error` 保留等待或异常原因。资源等待时可手动 `advance` 明确触发重评；启用已有轮询后也会按 next_run_at 重评。CLOSURE 的 RESTORE / WAIT_RESOURCE 记录引用原 SUBMISSION，后次重评通过 supersedes 链保留前次判断；原批准仍用于已有动作的版本绑定。R-05 / R-08 执行记录写 resource_event，并带规则执行版本和服务端事实。
+交接成功后前一流程结束，接续流程的 `continuation_of_workflow_id` 指向它。接续流程继承同一原部署、卡组、原持有、固定修订、恢复需求及通知对象，直接从 `CONTINUE_HANDOVER` 进入训练。取消未交卡的接续训练会撤销待生效预留并回到收尾。已交卡的接续训练取消或启动失败时，按原动作编号核对和停止，收到退出确认后再回收。最后一个持有恢复责任的流程负责启动原部署，健康检查通过后接回流量。
 
-恢复资源保留按节点计算到其他组的新预留中，防止外部恢复启动期间容量被抢走。恢复保留转换为实际 hold 在同一事务中完成，不重复计算。恢复责任未完成的原组也不能取得新的 N-07 正式预留。
+`last_error` 保留等待或异常原因。资源等待时可手动 `advance` 触发重评，启用已有轮询时也会按 `next_run_at` 重评。CLOSURE 的 HANDOFF / RESTORE / WAIT_RESOURCE 都引用本流程的 SUBMISSION 决策，重评通过 `supersedes_decision_id` 保留前次判断。已有动作继续按本流程的正式预留和提交决策关联。
+
+恢复资源保留按节点计入其他组的容量投影。恢复保留转换为实际持有时在同一事务中完成。恢复责任未清偿期间，外部 N-07 预留仍受 `GROUP_RECOVERY_OWED` 或 `GROUP_RESTORING` 保护。只有持责流程能在节点、卡组、申请和作业锁内为合格队首建立接续预留。
+
+## 查询收尾结果
+
+`GET /api/compute/workflows/{id}` 在已有响应的 `data.closure` 返回最近的收尾摘要。没有收尾决策时该字段省略。以下省略了部分字段。
+
+```json
+{
+  "id": 12,
+  "step": "DONE",
+  "recovery_state": "TRANSFERRED",
+  "last_closure_decision_id": 34,
+  "closure": {
+    "id": 34,
+    "outcome": "HANDOFF",
+    "reason_code": "DEFER_RESTORE",
+    "rule_set_id": 2,
+    "snapshot_id": 61,
+    "previous_decision_id": 29,
+    "supersedes_decision_id": null,
+    "exit_action_id": 53,
+    "projection_run_id": 21,
+    "queue_head_request_id": 8,
+    "queue_head_reason_code": "PASS",
+    "queue_head_projection_run_id": 21,
+    "next_request_id": 8,
+    "next_workflow_id": 13,
+    "next_receipt_id": 9
+  }
+}
+```
+
+- **HANDOFF**：目标仍为 B 组且是 R-12 队首，R-02、R-03、R-14 与准入、证据和现场检查通过。旧流程收尾决策引用本次接续投影的证据快照，接续流程也有自己的 N-07 正式回执及准入、提交决策。
+- **RESTORE**：没有合格 B 组队首，且原修订按 R-15、R-03、R-11 和现场检查可恢复。重评后改去其他组或无目标的申请不占 B 组顺位。仍指向 B 组的队首如果容量不足，记录 `QUEUE_NO_CAPACITY` 并检查恢复，后面的 B 组申请不会越过它。
+- **WAIT_RESOURCE**：让位和恢复都不具备条件。摘要保留恢复失败原因（例如 `RECOVERY_NO_CAPACITY`）以及队首原因。后续重评可能转为让位，也可能转为恢复。
+
+收尾的原始规则版本、规则事实及证据引用保存在 `decision`、`rule_check`、`rule_check_evidence` 和 `resource_event`。不合格候选的重评依据通过决策中的目标选择和容量投影编号反查。流程详情只公开结果、原因和关联编号。已确认退出的动作可通过 `exit_action_id` 追溯，接续训练在交卡前取消时没有退出动作。
 
 ## 取消、失败与重启
 
@@ -71,7 +110,8 @@ revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订�
 | 恢复容量或整组健康不足 | 保留恢复责任和等待原因；RESTORE_CHECK 不启动；已经保留恢复资源后的发送前复核失败也不发送 |
 | 恢复启动失败 / 未知 | 保留恢复资源和责任；未知只核对，确认失败且 retryAllowed=true 时才允许管理员安全重试 |
 | 恢复后健康失败 / 接流量失败 | 保留已恢复持有，未确认接流量前不宣称完成；恢复责任保留 |
-| 有待仲裁候选 | 保留步骤，明确说明 N-09 让位未实现；不删除候选或绕过队首。候选通过现有接口合法取消后可重评 |
+| 队首取消或目标改变 | 重评后的 B 组队首参加仲裁；仍有效但不合格的 B 组队首保留顺位 |
+| 接续写入中途失败 | 让位决策、接续正式预留及责任交接整体回滚。旧流程继续持责，重新推进后仍最多一个接续流程 |
 
 进度、租约、操作键均沿用现有持久机制，操作键为 `workflow:{id}:{step}:{row_version}`。过期领取或服务重启继续核对原操作。事务内只有数据库操作和纯判定；节点、通知、模拟观测采集均在持锁资源事务之外。交接异常整体回滚，不能产生半次交接。人工重试继续使用 N-12 的 ADMIN 权限、执行器安全许可及 M-16 审计，不提供强制清账或假装完成的入口。
 
@@ -105,6 +145,6 @@ $env:COMPUTE_MYSQL_SMOKE = 'true'
 mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeRecoveryMigrationTest,ComputeBWorkflowHttpTest,ComputeWorkflowDatabaseTest' test
 ```
 
-浏览器验收可对 ComputeBWorkflowHttpTest 单独设置 COMPUTE_BROWSER_DEMO=true。测试完成实际 HTTP 闭环后把临时后端地址写入 `$env:TEMP\b-workflow-browser-ready.txt`；另开 Vite 并设置 VITE_API_TARGET 指向此地址、VITE_PORT 为独立端口。隔离账号密码在测试类中声明，仅供此次测试。界面选择模型 B，显式填写恢复需求，再提交 B 两卡申请，从预留、通知逐步推进到训练运行，停止后继续推进到恢复、健康检查、接流量和 DONE。创建 `$env:TEMP\b-workflow-browser-done.txt` 后测试清理；最长等待 12 分钟，超时计失败。实际执行结果见 [验收记录](A800-compute-acceptance.md)。
+浏览器验收可对 ComputeBWorkflowHttpTest 单独设置 COMPUTE_BROWSER_DEMO=true。测试完成实际 HTTP 闭环后把临时后端地址写入 `$env:TEMP\b-workflow-browser-ready.txt`；另开 Vite 并设置 VITE_API_TARGET 指向此地址、VITE_PORT 为独立端口。隔离账号密码在测试类中声明，仅供此次测试。界面选择模型 B 并填写恢复需求。第一笔 B 组两卡申请从预留、通知推进到运行时，再提交一笔两卡申请并入队。停止第一笔后推进到让位，在流程详情打开接续流程。确认接续训练运行后停止并推进到恢复、健康检查、接回流量和 DONE。创建 `$env:TEMP\b-workflow-browser-done.txt` 后测试清理；最长等待 12 分钟，超时计失败。实际执行结果见 [验收记录](A800-compute-acceptance.md)。
 
-若缺少数据库、浏览器或测试失败，必须记录未验证项；不能把条件跳过当作通过。此能力不包含完整让位链、真实执行适配器、全部补偿策略或完整事件闭环。
+若缺少数据库、浏览器或测试失败，必须记录未验证项；不能把条件跳过当作通过。本轮验收范围是 B 组模拟接力和原部署恢复。
