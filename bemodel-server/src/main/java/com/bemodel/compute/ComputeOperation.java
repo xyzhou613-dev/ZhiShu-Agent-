@@ -68,8 +68,10 @@ enum ComputeOperation {
     GOVERNANCE_SCAN("检查与核实算力数据质量", Kind.WRITE, "ADMIN", "EDITOR"),
     ALERT_REVIEW("刷新及已读算力告警", Kind.WRITE, "ADMIN", "EDITOR"),
 
-    RUNTIME_QUERY("查询运行环境", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
-    ACCESS_POLICY_QUERY("查询权限目录", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
+    ASSISTANT_QUERY("算力助手问答", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
+    ASSISTANT_ACTION("算力助手停止或取消", Kind.WRITE, "ADMIN", "EDITOR"),
+
+    RUNTIME_QUERY("查询运行环境", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),    ACCESS_POLICY_QUERY("查询权限目录", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     FIELD_POLICY_QUERY("查询字段敏感标注", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     AGENT_QUERY("Agent 只读投影", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER");
 
