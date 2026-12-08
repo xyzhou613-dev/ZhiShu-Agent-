@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import MainLayout from '../layout/MainLayout.vue'
 import { useUserStore } from '../store/user'
+import { useRuntimeStore } from '../store/runtime'
 
 const routes = [
   {
@@ -12,8 +13,11 @@ const routes = [
   {
     path: '/',
     component: MainLayout,
-    redirect: '/architecture',
     children: [
+      { path: 'compute/overview', component: () => import('../views/compute/Overview.vue'), meta: { title: '算力资源总览' } },
+      { path: 'compute/governance', component: () => import('../views/compute/Governance.vue'), meta: { title: '算力数据治理' } },
+      { path: 'compute/trace', component: () => import('../views/compute/Trace.vue'), meta: { title: '算力申请追溯' } },
+      { path: 'compute/alerts', component: () => import('../views/compute/Alerts.vue'), meta: { title: '算力流程告警' } },
       {
         path: 'compute', name: 'compute',
         component: () => import('../views/compute/index.vue'),
@@ -135,7 +139,7 @@ const router = createRouter({
 })
 
 // 未登录一律去登录页（带 redirect）；已登录访问登录页则回首页
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const userStore = useUserStore()
   if (to.path === '/login') {
     return userStore.isLoggedIn ? '/' : true
@@ -143,6 +147,12 @@ router.beforeEach((to) => {
   if (!userStore.isLoggedIn) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
+  const runtime = useRuntimeStore()
+  await runtime.load()
+  if (to.path === '/') return runtime.computeMode ? '/compute/overview' : '/architecture'
+  const isolated = ['/flow', '/clinical', '/cs', '/value', '/lab', '/knowledge', '/ask', '/trace', '/link', '/drift', '/evolve', '/simulation']
+  if (runtime.computeMode && isolated.includes(to.path)) return '/compute/overview'
+  if (['/compute/governance', '/compute/trace', '/compute/alerts'].includes(to.path) && !['ADMIN', 'EDITOR'].includes(userStore.user?.role)) return '/compute/overview'
   return true
 })
 

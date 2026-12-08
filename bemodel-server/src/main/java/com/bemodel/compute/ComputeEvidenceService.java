@@ -219,6 +219,29 @@ final class ComputeEvidenceService {
             else values.set(key, value);
         }
         long maxAge = policy.hasNonNull("max_age_seconds") ? Math.min(ruleMaxAge, policy.path("max_age_seconds").asLong()) : ruleMaxAge;
+        // Check the latest still-valid record of each source. Conflicting reports are not
+        // resolved by silently choosing whichever source happened to write last.
+        var alternatives = store.jdbc().queryForList("""
+                WITH ranked AS (
+                 SELECT o.*,ROW_NUMBER() OVER(PARTITION BY source ORDER BY observed_at DESC,id DESC) AS rn
+                 FROM resource_observation o WHERE node_id=? AND subject_kind=? AND subject_id=? AND observed_at<=?
+                ) SELECT * FROM ranked WHERE rn=1 AND status='OK'
+                """, row.get("node_id"), kind, subjectId, utc(asOf));
+        for (var alternative : alternatives) {
+            if (Objects.equals(alternative.get("source"), row.get("source"))) continue;
+            if (!ComputeResourceMath.evidenceValid(instant(alternative.get("observed_at")), instant(alternative.get("valid_until")), asOf, maxAge)) continue;
+            var other = alternative.get("values_json") == null ? json.nullNode() : read(alternative.get("values_json").toString());
+            if (keys.stream().anyMatch(key -> !raw.path(key).equals(other.path(key)))) {
+                reasons.add("SOURCE_CONFLICT"); break;
+            }
+        }
+        if ("NODE".equals(kind)) {
+            var capacity = store.jdbc().queryForMap("SELECT memory_capacity_bytes,temporary_capacity_bytes,persistent_capacity_bytes FROM compute_node WHERE id=?", subjectId);
+            String[] fields = {"memoryUsedBytes", "temporaryUsedBytes", "persistentUsedBytes"};
+            String[] limits = {"memory_capacity_bytes", "temporary_capacity_bytes", "persistent_capacity_bytes"};
+            for (int i = 0; i < fields.length; i++) if (raw.path(fields[i]).canConvertToLong()
+                    && raw.path(fields[i]).longValue() > ((Number) capacity.get(limits[i])).longValue()) reasons.add("VALUE_OUT_OF_RANGE:" + fields[i]);
+        }
         if (!ComputeResourceMath.evidenceValid(observed, until, asOf, maxAge)) reasons.add("STALE_EVIDENCE");
         values.put("maxAgeSeconds", maxAge);
         values.put("usable", reasons.isEmpty());

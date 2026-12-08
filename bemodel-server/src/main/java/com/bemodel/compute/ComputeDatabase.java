@@ -104,7 +104,11 @@ class ComputeDatabase {
     Store computeStore(DataSourceProperties properties,@Qualifier("computeDataSource") HikariDataSource source,
                        @Qualifier("computeJdbcTemplate") JdbcTemplate jdbc,@Qualifier("computeTransactionManager") PlatformTransactionManager manager) {
         Endpoint endpoint=Endpoint.business(properties.determineUrl(),source.getJdbcUrl());
-        Flyway.configure().dataSource(source).locations("classpath:db/a800-compute").load().migrate();
+        // 共享业务库已由并行分支应用过 V16（B 组收尾交接），本分支暂无该迁移文件。
+        // 仅忽略“已应用但本地缺失”的迁移；校验和不一致或失败状态仍按 Flyway 默认报错。
+        // 开源版 Flyway 只接受通配类型 *，因此这里用 *:missing 而不是 versioned:missing。
+        Flyway.configure().dataSource(source).locations("classpath:db/a800-compute")
+                .ignoreMigrationPatterns("*:missing").load().migrate();
         return new Store(jdbc,endpoint,manager);
     }
 }
