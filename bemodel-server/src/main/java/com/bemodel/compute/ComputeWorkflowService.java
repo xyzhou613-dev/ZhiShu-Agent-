@@ -28,7 +28,32 @@ final class ComputeWorkflowService {
         long id=ComputeReleaseBridge.insert(j,"INSERT INTO workflow_run(request_id,decision_id,group_id,job_id,step,managed,next_run_at) VALUES(?,?,?,?,?,TRUE,?)",receipt.get("request_id"),receipt.get("submission_decision_id"),receipt.get("group_id"),receipt.get("job_id"),flex?"HANDOVER":"NOTIFY",utc());
         if(pinned!=null)j.update("UPDATE workflow_run SET original_deployment_id=?,original_hold_id=?,restore_revision_id=?,restore_spec_id=?,notification_recipients=?,recovery_state='OWED' WHERE id=?",pinned.get("deployment"),pinned.get("hold"),receipt.get("restore_revision_id"),pinned.get("spec"),pinned.get("recipients"),id);return detail(id);
     });}
-    Map<String,Object> detail(long id){var rows=store.jdbc().queryForList("SELECT w.*,g.group_code FROM workflow_run w JOIN gpu_group g ON g.id=w.group_id WHERE w.id=? AND w.managed=TRUE",id);if(rows.isEmpty())throw new BizException("执行流程不存在");var result=rows.getFirst();result.remove("lease_token");result.remove("notification_recipients");result.put("actions",store.jdbc().queryForList("SELECT id,action_type,workflow_step,status,attempt_count,error_code FROM execution_action WHERE workflow_run_id=? ORDER BY id",id));return result;}
+    Map<String,Object> detail(long id){
+        var j=store.jdbc();
+        var rows=j.queryForList("SELECT w.*,g.group_code FROM workflow_run w JOIN gpu_group g ON g.id=w.group_id WHERE w.id=? AND w.managed=TRUE",id);
+        if(rows.isEmpty())throw new BizException("执行流程不存在");
+        var result=rows.getFirst();
+        result.remove("lease_token");
+        result.remove("notification_recipients");
+        result.put("actions",j.queryForList("SELECT id,action_type,workflow_step,status,attempt_count,error_code FROM execution_action WHERE workflow_run_id=? ORDER BY id",id));
+        if(result.get("last_closure_decision_id")!=null){
+            var closure=j.queryForMap("""
+                    SELECT id,outcome,reason_code,rule_set_id,snapshot_id,previous_decision_id,supersedes_decision_id,as_of,
+                      CAST(JSON_EXTRACT(plan,'$.queueHead.requestId') AS SIGNED) AS queue_head_request_id,
+                      JSON_UNQUOTE(JSON_EXTRACT(plan,'$.queueHead.reasonCode')) AS queue_head_reason_code,
+                      CAST(JSON_EXTRACT(plan,'$.queueHead.projectionRunId') AS SIGNED) AS queue_head_projection_run_id,
+                      JSON_UNQUOTE(JSON_EXTRACT(plan,'$.queueReasonCode')) AS queue_reason_code,
+                      CAST(JSON_EXTRACT(plan,'$.exitActionId') AS SIGNED) AS exit_action_id,
+                      CAST(JSON_EXTRACT(plan,'$.projectionRunId') AS SIGNED) AS projection_run_id,
+                      CAST(JSON_EXTRACT(plan,'$.nextRequestId') AS SIGNED) AS next_request_id,
+                      CAST(JSON_EXTRACT(plan,'$.nextWorkflowId') AS SIGNED) AS next_workflow_id,
+                      CAST(JSON_EXTRACT(plan,'$.nextReceiptId') AS SIGNED) AS next_receipt_id
+                    FROM decision WHERE id=?
+                    """,result.get("last_closure_decision_id"));
+            result.put("closure",closure);
+        }
+        return result;
+    }
     PageResult<Map<String,Object>> list(int page,int size){var j=store.jdbc();long total=j.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE managed=TRUE",Long.class);return PageResult.of(j.queryForList("SELECT w.*,g.group_code FROM workflow_run w JOIN gpu_group g ON g.id=w.group_id WHERE managed=TRUE ORDER BY w.id DESC LIMIT ? OFFSET ?",size,(page-1L)*size).stream().map(row->{row.remove("lease_token");row.remove("notification_recipients");return row;}).toList(),total,page,size);}
     Map<String,Object> stop(long id,boolean cancel){store.transactions().executeWithoutResult(tx->{var w=locked(id);if(terminal(w))return;String desired=cancel?"CANCELLED":"STOPPED";if("CANCELLED".equals(w.get("desired_state")))desired="CANCELLED";store.jdbc().update("UPDATE workflow_run SET desired_state=?,next_run_at=?,updated_at=? WHERE id=?",desired,utc(),utc(),id);});return detail(id);}
     Map<String,Object> advance(long id){String token=UUID.randomUUID().toString();boolean acquired=Boolean.TRUE.equals(store.transactions().execute(tx->{var w=locked(id);if(terminal(w))return false;

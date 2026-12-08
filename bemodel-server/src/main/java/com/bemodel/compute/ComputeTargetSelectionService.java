@@ -46,9 +46,11 @@ final class ComputeTargetSelectionService {
         for (String key : List.of("jobId","gpuCount","targetGroupId","targetGroupCode","targetGroup","flex","ruleSetId"))
             if (body.has(key)) throw new BizException("目标、卡数和当前作业由服务端确定，不能由调用方指定");
         var tx=store.transactions(); tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        return tx.execute(status -> {
-            var rules=runner.pinActive();
-            var captured=evidence.capture(body,rules,ComputeEvidenceService.now());
+        return tx.execute(status -> selectLocked(body,runner.pinActive(),ComputeEvidenceService.now()));
+    }
+
+    Detail selectLocked(JsonNode body,ComputeRuleRunner.Snapshot rules,Instant asOf) {
+            var captured=evidence.capture(body,rules,asOf);
             JsonNode settings=read(store.jdbc().queryForObject("SELECT settings FROM rule_set WHERE id=?",String.class,rules.ruleSetId()));
             var choice=selector.select(captured,rules,settings);
             JdbcTemplate j=store.jdbc();
@@ -65,7 +67,6 @@ final class ComputeTargetSelectionService {
                     INSERT INTO target_group_selection_evidence(selection_id,snapshot_id,evidence_id) VALUES(?,?,?)
                     """,id,captured.snapshot().id(),evidenceId);
             return detail(id);
-        });
     }
 
     PageResult<Selection> list(int pageNum,int pageSize,Long requestId) {

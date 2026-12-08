@@ -22,7 +22,14 @@ final class ComputeCapacityProjectionService {
                String overallResult,String feasibility,long ruleSetId,long snapshotId,Instant asOf,String formulaVersion,
                String actor,boolean authorizesExecution,boolean queuePersisted) {}
     record Check(long ruleVersionId,String ruleCode,int ruleVersion,int definitionVersion,String result,String reasonCode,JsonNode facts,JsonNode output) {}
-    record Detail(Run run,JsonNode proposal,JsonNode output,List<Check> checks,List<Long> evidenceIds,ComputeEvidenceService.Detail evidenceSnapshot) {}
+    record Detail(Run run,JsonNode proposal,JsonNode output,List<Check> checks,List<Long> evidenceIds,ComputeEvidenceService.Detail evidenceSnapshot) {
+        Check check(String code){return checks.stream().filter(c->code.equals(c.ruleCode())).findFirst().orElseThrow();}
+        boolean deploymentStopped(long revisionId){
+            return evidenceSnapshot.evidence().stream().map(ComputeEvidenceService.Evidence::values).anyMatch(v->
+                    "DEPLOYMENT".equals(v.path("subjectKind").asText())&&v.path("usable").asBoolean()
+                    &&v.path("revisionId").asLong()==revisionId&&!v.path("running").asBoolean(true));
+        }
+    }
     private static final String SELECT="""
             SELECT r.*,s.as_of,v.formula_version FROM capacity_projection_run r
             JOIN evidence_snapshot s ON s.id=r.snapshot_id JOIN rule_set v ON v.id=r.rule_set_id
@@ -47,8 +54,11 @@ final class ComputeCapacityProjectionService {
 
     Detail project(JsonNode body) {
         validate(body);var tx=store.transactions();tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        return tx.execute(status->{
-            var rules=runner.pinActive();var captured=evidence.capture(body,rules,ComputeEvidenceService.now());
+        return tx.execute(status->projectLocked(body,runner.pinActive(),ComputeEvidenceService.now()));
+    }
+
+    Detail projectLocked(JsonNode body,ComputeRuleRunner.Snapshot rules,Instant asOf) {
+            var captured=evidence.capture(body,rules,asOf);
             JsonNode settings=read(store.jdbc().queryForObject("SELECT settings FROM rule_set WHERE id=?",String.class,rules.ruleSetId()));
             var projection=new ComputeCapacityProjector(json).project(captured,rules,settings,body);
             JdbcTemplate j=store.jdbc();
@@ -63,7 +73,6 @@ final class ComputeCapacityProjectionService {
                     """,id,captured.snapshot().id(),rules.ruleSetId(),c.rule().ruleVersionId(),c.rule().definitionVersion(),c.result().name(),c.reasonCode(),c.facts().toString(),c.output().toString());
             for(var e:captured.evidence())j.update("INSERT INTO capacity_projection_evidence(run_id,snapshot_id,evidence_id) VALUES(?,?,?)",id,captured.snapshot().id(),e.id());
             return detail(id);
-        });
     }
     PageResult<Run> list(int pageNum,int pageSize,Long requestId) {
         if(requestId!=null&&requestId<=0)throw new BizException("requestId 必须是正整数");

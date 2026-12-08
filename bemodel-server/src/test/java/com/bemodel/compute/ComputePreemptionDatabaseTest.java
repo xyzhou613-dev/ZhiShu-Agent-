@@ -44,7 +44,162 @@ class ComputePreemptionDatabaseTest {
  @Test void restorationWaitsForCapacityAndWholeGroupHealth(){long id=create(true);requestStop(id);long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",42L*1073741824);next(id,"RESTORE_CHECK");assertEquals("WAITING",detail(id).get("recovery_state"));assertEquals("RELEASED",f.allocation(id));assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='RESTORE'",Integer.class,id));f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);var p=f.json.createObjectNode();p.putArray("gpus").addObject().put("id",5).put("healthy",false);f.sim.configure("a800-demo",p);next(id,"RESTORE_CHECK");p.withArray("gpus").removeAll().addObject().put("id",5).put("healthy",true);f.sim.configure("a800-demo",p);restored(id);}
  @Test void restoreFailureKeepsItsCapacityReservationAndCanBeRetried(){long id=create(true);requestStop(id);reach(id,"RESTORE");scenario(id,"FAIL_THEN_SUCCESS");next(id,"RESTORE");assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE workflow_id=?",Integer.class,id));f.actions.retry(lastAction(id,"RESTORE"));restored(id);assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE workflow_id=?",Integer.class,id));}
  @Test void unhealthyRestoredDeploymentNeverReceivesTraffic(){long id=create(true);requestStop(id);reach(id,"HEALTH_CHECK");var p=f.json.createObjectNode();p.putArray("deployments").addObject().put("id",2).put("healthy",false);f.sim.configure("a800-demo",p);next(id,"HEALTH_CHECK");assertFalse(f.sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());p.withArray("deployments").removeAll().addObject().put("id",2).put("healthy",true);f.sim.configure("a800-demo",p);f.actions.retry(lastAction(id,"HEALTH_CHECK"));restored(id);}
- @Test void pendingHandoffCandidateBlocksRestoreUntilExplicitReevaluation(){long id=create(true);requestStop(id);var b=f.json.createObjectNode().put("employeeId",1).put("projectId",1).put("taskTypeId",1).put("clientRequestKey",UUID.randomUUID().toString()).put("requestedGpuCount",2);b.putObject("requestedResourceSpec").put("memoryBytes",1024).put("vramBytesPerGpu",1073741824).put("gpuInterconnect","NONE");b.putObject("launchSpec").put("imageRef","demo/next");long candidate=f.requests.submit(b).id();f.queue.enqueue(f.json.createObjectNode().put("nodeKey","a800-demo").put("requestId",candidate));next(id,"RESTORE_CHECK");assertTrue(detail(id).get("last_error").toString().contains("QUEUE_ARBITRATION_REQUIRED"));assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE workflow_id=?",Integer.class,id));f.requests.cancel(candidate);restored(id);}
+ long enqueueNext(long memory,int gpus){
+  var body=f.json.createObjectNode().put("employeeId",1).put("projectId",1).put("taskTypeId",1)
+          .put("clientRequestKey",UUID.randomUUID().toString()).put("requestedGpuCount",gpus);
+  body.putObject("requestedResourceSpec").put("memoryBytes",memory).put("vramBytesPerGpu",1073741824).put("gpuInterconnect","NONE");
+  body.putObject("launchSpec").put("imageRef","demo/next");
+  long candidate=f.requests.submit(body).id();
+  f.queue.enqueue(queueBody(candidate));
+  return candidate;
+ }
+ com.fasterxml.jackson.databind.node.ObjectNode queueBody(long id){
+  return f.json.createObjectNode().put("nodeKey","a800-demo").put("requestId",id);
+ }
+ long successor(long id){
+  return f.j.queryForObject("SELECT id FROM workflow_run WHERE continuation_of_workflow_id=?",Long.class,id);
+ }
+ int reservations(long requestId){
+  return f.j.queryForObject("SELECT COUNT(*) FROM compute_reservation_receipt WHERE request_id=?",Integer.class,requestId);
+ }
+ com.fasterxml.jackson.databind.JsonNode closure(long id){
+  return f.json.valueToTree(detail(id).get("closure"));
+ }
+ void restart(){
+  var preemption=f.wf.preemption;
+  f.wf=new ComputeWorkflowService(f.store,f.actions,f.projection,f.json);
+  f.wf.preemption=preemption;
+ }
+
+ @Test void nextTrainingUsesFormalReservationAndRestoresFirstPinnedRevision(){
+  long first=create(true);
+  reach(first,"RUNNING");
+  long candidate=enqueueNext(1024,2);
+  assertEquals("GROUP_RECOVERY_OWED",f.reservations.reserve(queueBody(candidate)).reasonCode());
+  requestStop(first);
+  next(first,"DONE");
+  long second=successor(first);
+  assertEquals("HANDOFF",closure(first).path("outcome").asText());
+  assertEquals("DEFER_RESTORE",closure(first).path("reason_code").asText());
+  assertEquals(candidate,closure(first).path("next_request_id").asLong());
+  assertEquals(second,closure(first).path("next_workflow_id").asLong());
+  assertEquals("TRANSFERRED",detail(first).get("recovery_state"));
+  assertEquals("OWED",detail(second).get("recovery_state"));
+  assertEquals("PENDING",f.allocation(second));
+  for(String key:List.of("original_deployment_id","original_hold_id","restore_revision_id","restore_spec_id"))
+   assertEquals(detail(first).get(key),detail(second).get(key));
+  long newer=ComputeReleaseBridge.insert(f.j,"INSERT INTO deployment_revision(deployment_id,version,image_ref,command_args,mounts,health_check,memory_bytes) VALUES(2,2,'demo/new','[]','[]','{}',1024)");
+  f.j.update("UPDATE deployment SET current_revision_id=? WHERE id=2",newer);
+  register(90L*1073741824);
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=?",Integer.class,second));
+  assertEquals(second,((Number)f.wf.create(f.reservations.reserve(queueBody(candidate)).receipt().id()).get("id")).longValue());
+  restart();
+  requestStop(second);
+  restored(second);
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type IN ('DRAIN','STOP')",Integer.class,second));
+  assertEquals(1,reservations(candidate));
+ }
+ @Test void infeasibleHeadDoesNotLetLaterBRequestJumpTheQueue(){
+  long first=create(true);requestStop(first);
+  long head=enqueueNext(1L<<40,2),later=enqueueNext(1024,2);
+  next(first,"RESTORE");
+  assertEquals("RESTORE",closure(first).path("outcome").asText());
+  assertEquals(head,closure(first).path("queue_head_request_id").asLong());
+  assertEquals("QUEUE_NO_CAPACITY",closure(first).path("queue_head_reason_code").asText());
+  assertEquals(0,reservations(head));
+  assertEquals(0,reservations(later));
+  assertTrue(f.queue.detail(head).head());
+  restored(first);
+ }
+ @Test void refreshedTargetAndUnknownTargetDoNotDeferRecovery(){
+  long first=create(true);requestStop(first);
+  long retargeted=enqueueNext(1024,4);
+  // Model a stale B target from an earlier selection. Recheck uses the effective four-card spec.
+  f.j.update("UPDATE compute_queue SET target_group_id=2 WHERE request_id=?",retargeted);
+  long unknown=enqueueNext(1024,5);
+  next(first,"RESTORE");
+  assertEquals("TARGET_CHANGED",closure(first).path("queue_reason_code").asText());
+  assertEquals("A",f.queue.detail(retargeted).targetGroupCode());
+  assertNull(f.queue.detail(unknown).targetGroupId());
+  assertEquals(0,reservations(retargeted));
+  assertEquals(0,reservations(unknown));
+  restored(first);
+ }
+ @Test void cancelledQueueHeadIsRemovedBeforeChoosingNext(){
+  long first=create(true);requestStop(first);
+  long cancelled=enqueueNext(1024,2),candidate=enqueueNext(1024,2);
+  assertTrue(f.queue.detail(cancelled).head());
+  f.requests.cancel(cancelled);
+  next(first,"DONE");
+  assertEquals(candidate,closure(first).path("next_request_id").asLong());
+  assertEquals(0,reservations(cancelled));
+  restoredAfterCancellation(successor(first));
+ }
+ void restoredAfterCancellation(long successor){
+  f.wf.stop(successor,true);
+  next(successor,"RESTORE_CHECK");
+  assertEquals("CANCELLED",f.allocation(successor));
+  assertEquals("OWED",detail(successor).get("recovery_state"));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=?",Integer.class,successor));
+  restored(successor);
+ }
+ @Test void handoffWriteFailureRollsBackAndConcurrentAdvancesCreateOneSuccessor()throws Exception{
+  long first=create(true);requestStop(first);
+  long candidate=enqueueNext(1024,2),later=enqueueNext(1024,2);
+  f.j.execute("CREATE TRIGGER test_closure BEFORE INSERT ON resource_event FOR EACH ROW BEGIN IF NEW.event_type='WORKFLOW_CLOSURE_CHECK' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test'; END IF; END");
+  try{
+   next(first,"RESTORE_CHECK");
+   assertEquals(0,reservations(candidate));
+   assertNull(detail(first).get("last_closure_decision_id"));
+   assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE continuation_of_workflow_id=?",Integer.class,first));
+   assertNull(f.j.queryForObject("SELECT pending_allocation_id FROM gpu_group WHERE id=2",Long.class));
+  }finally{f.j.execute("DROP TRIGGER test_closure");}
+  restart();
+  try(var threads=java.util.concurrent.Executors.newFixedThreadPool(3)){
+   var a=threads.submit(()->f.wf.advance(first));
+   var b=threads.submit(()->f.wf.advance(first));
+   var c=threads.submit(()->f.reservations.reserve(queueBody(later)));
+   a.get();b.get();assertEquals("WAITING",c.get().outcome());
+  }
+  assertEquals("DONE",step(first));
+  assertEquals(1,reservations(candidate));
+  assertEquals(0,reservations(later));
+  long second=successor(first);
+  assertEquals("PENDING",f.allocation(second));
+  f.wf.advance(first);
+  assertEquals(1,reservations(candidate));
+  f.requests.cancel(later);
+  restoredAfterCancellation(second);
+ }
+ @Test void failedContinuationStartAndUnknownStopKeepRecoveryOwed(){
+  long first=create(true);requestStop(first);enqueueNext(1024,2);next(first,"DONE");
+  long second=successor(first);
+  reach(second,"START_JOB");
+  scenario(second,"FAILURE");next(second,"STOP_JOB");
+  scenario(second,"TIMEOUT");next(second,"STOP_JOB");
+  assertEquals("OCCUPIED",f.allocation(second));
+  assertEquals("OWED",detail(second).get("recovery_state"));
+  restart();
+  restored(second);
+  assertEquals("RELEASED",f.allocation(second));
+  assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='START_JOB'",Integer.class,second));
+ }
+ @Test void resourceWaitCanChooseAnEligibleHeadOnReevaluation(){
+  long first=create(true);requestStop(first);
+  long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);
+  f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",42L<<30);
+  long candidate=enqueueNext(70L<<30,2);
+  next(first,"RESTORE_CHECK");
+  assertEquals("WAIT_RESOURCE",closure(first).path("outcome").asText());
+  assertEquals("RECOVERY_NO_CAPACITY",closure(first).path("reason_code").asText());
+  assertEquals("QUEUE_NO_CAPACITY",closure(first).path("queue_head_reason_code").asText());
+  long waitingDecision=closure(first).path("id").asLong();
+  f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);
+  next(first,"DONE");
+  assertEquals(waitingDecision,closure(first).path("supersedes_decision_id").asLong());
+  assertEquals(candidate,closure(first).path("next_request_id").asLong());
+  restoredAfterCancellation(successor(first));
+ }
  @Test void concurrentAdvanceAndDuplicateReceiptDoNotRepeatHandoverOrStart()throws Exception{long id=create(true);reach(id,"HANDOVER");try(var threads=java.util.concurrent.Executors.newFixedThreadPool(2)){var a=threads.submit(()->f.wf.advance(id));var b=threads.submit(()->f.wf.advance(id));a.get();b.get();}reach(id,"RUNNING");long start=lastAction(id,"START_JOB");f.actions.reconcile(start);f.actions.reconcile(start);assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM hold_period h JOIN gpu_allocation a ON a.id=h.allocation_id JOIN workflow_run w ON w.job_id=a.job_id WHERE w.id=?",Integer.class,id));assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='START_JOB'",Integer.class,id));requestStop(id);restored(id);}
  @Test void restorationCapacityReservationIsCountedByOtherGroupRequests(){long id=create(true);requestStop(id);reach(id,"RESTORE");var body=f.json.createObjectNode().put("employeeId",1).put("projectId",1).put("taskTypeId",1).put("clientRequestKey",UUID.randomUUID().toString()).put("requestedGpuCount",1);body.putObject("requestedResourceSpec").put("memoryBytes",70L*1073741824).put("vramBytesPerGpu",1073741824).put("gpuInterconnect","NONE");body.putObject("launchSpec").put("imageRef","demo/cross-group");long candidate=f.requests.submit(body).id();f.sim.observe("a800-demo",f.json.createObjectNode().put("validForSeconds",120));var proposal=f.json.createObjectNode().put("nodeKey","a800-demo").put("requestId",candidate);f.queue.enqueue(proposal);var r=f.reservations.reserve(proposal);assertEquals("WAITING",r.outcome(),r.toString());assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE workflow_id=?",Integer.class,id));restored(id);}
  @Test void newHealthOrCapacityFailureAfterRestoreReservationPreventsDispatch(){long id=create(true);requestStop(id);reach(id,"RESTORE");long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",42L*1073741824);next(id,"RESTORE");assertTrue(detail(id).get("last_error").toString().contains("WAIT_RESTORE_RESOURCES"));f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);var p=f.json.createObjectNode();p.putArray("gpus").addObject().put("id",5).put("healthy",false);f.sim.configure("a800-demo",p);next(id,"RESTORE");assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='RESTORE'",Integer.class,id));p.withArray("gpus").removeAll().addObject().put("id",5).put("healthy",true);f.sim.configure("a800-demo",p);restored(id);}

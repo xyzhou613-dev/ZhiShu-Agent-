@@ -47,7 +47,7 @@ final class ComputeQueueService {
             if(!pendingJobPossible(id))throw new BizException("当前作业不可重新分配，请先完成失败作业重试");
             var old=j.queryForList("SELECT node_id FROM compute_queue WHERE request_id=? FOR UPDATE",id);
             if(!old.isEmpty()&&old.getFirst().get("node_id")!=null&&((Number)old.getFirst().get("node_id")).longValue()!=nodeId)throw new BizException("申请已绑定其他节点队列");
-            refresh(body,nodeId);return detail(id);
+            refresh(body,nodeId,null,null);return detail(id);
         });
     }
 
@@ -57,6 +57,9 @@ final class ComputeQueueService {
     }
     /** Called under the same node/group lock used by the reservation transaction. */
     List<Entry> refreshLocked(String nodeKey,long nodeId){
+        return refreshLocked(nodeKey,nodeId,null,null);
+    }
+    List<Entry> refreshLocked(String nodeKey,long nodeId,ComputeRuleRunner.Snapshot rules,Instant asOf){
         var j=store.jdbc();
         var ids=j.queryForList("SELECT request_id FROM compute_queue WHERE node_id=? AND status='WAITING' ORDER BY request_id",Long.class,nodeId);
         for(long id:ids)j.queryForList("SELECT id FROM compute_request WHERE id=? FOR UPDATE",Long.class,id);
@@ -69,7 +72,7 @@ final class ComputeQueueService {
                 j.update("UPDATE compute_queue SET status='RESERVED',reason_code='ALREADY_RESERVED',next_evaluate_at=NULL WHERE request_id=?",id);continue;
             }
             if(!pendingJobPossible(id)){j.update("UPDATE compute_queue SET status='CANCELLED',reason_code='NEEDS_PENDING_JOB',next_evaluate_at=NULL WHERE request_id=?",id);continue;}
-            refresh(json.createObjectNode().put("nodeKey",nodeKey).put("requestId",id),nodeId);
+            refresh(json.createObjectNode().put("nodeKey",nodeKey).put("requestId",id),nodeId,rules,asOf);
         }
         return ids.stream().map(this::detail).toList();
     }
@@ -78,8 +81,9 @@ final class ComputeQueueService {
         if(jobs.isEmpty())return j.queryForObject("SELECT COUNT(*) FROM compute_job WHERE request_id=?",Integer.class,request)==0;
         var job=jobs.getFirst();return "PENDING".equals(job.get("status"))&&j.queryForObject("SELECT COUNT(*) FROM gpu_allocation WHERE job_id=?",Integer.class,job.get("id"))==0;
     }
-    private void refresh(JsonNode body,long nodeId){
-        var selected=targets.select(body);var s=selected.selection();var j=store.jdbc();
+    private void refresh(JsonNode body,long nodeId,ComputeRuleRunner.Snapshot rules,Instant asOf){
+        var selected=rules==null?targets.select(body):targets.selectLocked(body,rules,asOf);
+        var s=selected.selection();var j=store.jdbc();
         var settings=read(j.queryForObject("SELECT settings FROM rule_set WHERE id=?",String.class,s.ruleSetId()));
         var ledger=selected.evidenceSnapshot().evidence().getFirst().values();
         var request=ledger.path("request");
@@ -92,6 +96,12 @@ final class ComputeQueueService {
                   status='WAITING',reason_code=VALUES(reason_code),last_selection_id=VALUES(last_selection_id),
                   last_evaluated_at=VALUES(last_evaluated_at),next_evaluate_at=VALUES(next_evaluate_at),updated_at=VALUES(updated_at)
                 """,nodeId,s.targetGroupId(),priority,reason,s.id(),utc(s.asOf()),utc(s.asOf().plusSeconds(30)),utc(s.asOf()),s.requestId());
+    }
+    Long headId(long nodeId,long groupId){
+        return store.jdbc().query("""
+                SELECT request_id FROM compute_queue WHERE node_id=? AND target_group_id=? AND status='WAITING'
+                ORDER BY priority DESC,submitted_at,request_id LIMIT 1
+                """,r->r.next()?r.getLong(1):null,nodeId,groupId);
     }
     PageResult<Entry> list(String nodeKey,String status,int pageNum,int pageSize){
         if(!List.of("WAITING","RESERVED","CANCELLED").contains(status))throw new BizException("未知队列状态");

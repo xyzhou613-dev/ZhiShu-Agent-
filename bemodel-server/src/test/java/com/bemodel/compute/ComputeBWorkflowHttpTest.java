@@ -26,7 +26,7 @@ class ComputeBWorkflowHttpTest {
     }
     @AfterAll static void cleanup()throws Exception{if(db!=null)db.close();}
     JsonNode call(String path,Object body,HttpHeaders h){var response=body==null?http.exchange(path,HttpMethod.GET,new HttpEntity<>(h),JsonNode.class):http.exchange(path,HttpMethod.POST,new HttpEntity<>(body,h),JsonNode.class);assertEquals(200,response.getStatusCode().value());var result=response.getBody();assertEquals(0,result.path("code").asInt(-1),result.toString());return result.path("data");}
-    @Test void runsBPreemptionAndRecoveryThroughAuthenticatedHttp()throws Exception{
+    @Test void runsBPreemptionHandoffAndRecoveryThroughAuthenticatedHttp()throws Exception{
         platform.update("UPDATE bm_compute_data_asset SET authoritative_source='A800_SIMULATOR_V1',source_kind='SIMULATED',max_age_seconds=120,version=version+1 WHERE asset_code IN ('GPU_OBSERVATION','NODE_WATERMARK')");
         var rules=ComputeReleaseBridgeTest.rules();for(var rule:rules)if("R-11".equals(rule.getRuleCode())){var expr=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(rule.getExprJson());((com.fasterxml.jackson.databind.node.ObjectNode)expr.path("parameters")).put("maxAgeSeconds",120);rule.setExprJson(expr.toString());}
         var config=bridge.prepare(rules);new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(platform.getDataSource())).executeWithoutResult(tx->{bridge.lockPublication();try{String payload=json.writeValueAsString(Map.of("compute",config));long id=ComputeReleaseBridge.insert(platform,"INSERT INTO bm_release(version_tag,snapshot_json) VALUES('workflow-test',?)",payload);var r=new com.bemodel.modeling.entity.Release();r.setId(id);r.setVersionTag("workflow-test");r.setSnapshotJson(payload);bridge.stage(r);}catch(Exception e){throw new RuntimeException(e);}});
@@ -37,10 +37,34 @@ class ComputeBWorkflowHttpTest {
         var body=Map.of("employeeId",1,"projectId",1,"taskTypeId",1,"clientRequestKey",UUID.randomUUID().toString(),"requestedGpuCount",2,"requestedResourceSpec",Map.of("memoryBytes",1024,"vramBytesPerGpu",1073741824,"gpuInterconnect","NONE"),"launchSpec",Map.of("imageRef","demo/train"));long request=call("/api/compute/requests",body,h).path("id").asLong();var selection=Map.of("nodeKey","a800-demo","requestId",request);call("/api/compute/queue",selection,h);var reserved=call("/api/compute/reservations",selection,h);long id=call("/api/compute/workflows",Map.of("reservationReceiptId",reserved.path("receipt").path("id").asLong()),h).path("id").asLong();
         JsonNode state=call("/api/compute/workflows/"+id,null,h);assertEquals(2,state.path("original_deployment_id").asLong());assertFalse(state.has("notification_recipients"));
         for(int i=0;i<16&&!"RUNNING".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+id+"/advance",Map.of(),h);
-        assertEquals("RUNNING",state.path("step").asText(),state.toString());call("/api/compute/workflows/"+id+"/stop",Map.of(),h);
+        assertEquals("RUNNING",state.path("step").asText(),state.toString());
+        var nextBody=new HashMap<>(body);
+        nextBody.put("clientRequestKey",UUID.randomUUID().toString());
+        long nextRequest=call("/api/compute/requests",nextBody,h).path("id").asLong();
+        call("/api/compute/queue",Map.of("nodeKey","a800-demo","requestId",nextRequest),h);
+        call("/api/compute/workflows/"+id+"/stop",Map.of(),h);
         for(int i=0;i<16&&!"DONE".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+id+"/advance",Map.of(),h);
-        assertEquals("DONE",state.path("step").asText(),state.toString());assertEquals("RESTORED",state.path("recovery_state").asText());
-        var viewer=new com.bemodel.auth.PlatformUser();viewer.setUsername("viewer");viewer.setRole("VIEWER");var vh=new HttpHeaders();vh.setBearerAuth(jwt.issue(viewer));assertEquals(403,http.exchange("/api/compute/deployments",HttpMethod.GET,new HttpEntity<>(vh),JsonNode.class).getStatusCode().value());assertEquals(403,http.exchange("/api/compute/deployments/2/recovery-specs",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());assertFalse(call("/api/compute/workflows/"+id,null,vh).has("notification_recipients"));
+        assertEquals("DONE",state.path("step").asText(),state.toString());
+        assertEquals("TRANSFERRED",state.path("recovery_state").asText());
+        assertEquals("HANDOFF",state.path("closure").path("outcome").asText());
+        assertEquals(nextRequest,state.path("closure").path("next_request_id").asLong());
+        long nextId=state.path("closure").path("next_workflow_id").asLong();
+        state=call("/api/compute/workflows/"+nextId,null,h);
+        assertEquals(id,state.path("continuation_of_workflow_id").asLong());
+        assertEquals("CONTINUE_HANDOVER",state.path("step").asText());
+        for(int i=0;i<4&&!"RUNNING".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+nextId+"/advance",Map.of(),h);
+        assertEquals("RUNNING",state.path("step").asText(),state.toString());
+        call("/api/compute/workflows/"+nextId+"/stop",Map.of(),h);
+        for(int i=0;i<16&&!"DONE".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+nextId+"/advance",Map.of(),h);
+        assertEquals("DONE",state.path("step").asText(),state.toString());
+        assertEquals("RESTORED",state.path("recovery_state").asText());
+        assertEquals("RESTORE",state.path("closure").path("outcome").asText());
+        var viewer=new com.bemodel.auth.PlatformUser();viewer.setUsername("viewer");viewer.setRole("VIEWER");var vh=new HttpHeaders();vh.setBearerAuth(jwt.issue(viewer));assertEquals(403,http.exchange("/api/compute/deployments",HttpMethod.GET,new HttpEntity<>(vh),JsonNode.class).getStatusCode().value());assertEquals(403,http.exchange("/api/compute/deployments/2/recovery-specs",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());
+        var viewerFlow=call("/api/compute/workflows/"+id,null,vh);
+        assertFalse(viewerFlow.has("notification_recipients"));
+        assertEquals(nextId,viewerFlow.path("closure").path("next_workflow_id").asLong());
+        assertFalse(viewerFlow.path("closure").has("plan"));
+        assertEquals(403,http.exchange("/api/compute/workflows/"+nextId+"/advance",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());
         assertEquals(401,http.getForEntity("/api/compute/workflows",JsonNode.class).getStatusCode().value());
         if("true".equals(System.getenv("COMPUTE_BROWSER_DEMO"))){
             var ready=java.nio.file.Path.of(System.getProperty("java.io.tmpdir"),"b-workflow-browser-ready.txt");var done=ready.resolveSibling("b-workflow-browser-done.txt");java.nio.file.Files.deleteIfExists(done);java.nio.file.Files.writeString(ready,http.getRootUri());long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MINUTES.toNanos(12);while(!java.nio.file.Files.exists(done)&&System.nanoTime()<deadline)Thread.sleep(500);assertTrue(java.nio.file.Files.exists(done),"浏览器验收未完成");java.nio.file.Files.deleteIfExists(ready);

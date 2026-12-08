@@ -27,6 +27,7 @@ final class ComputeReservationService {
     record Outcome(String outcome,String reasonCode,Long allocationId,String allocationStatus,Receipt receipt,
                    Long projectionRunId,ComputeQueueService.Entry queue,boolean authorizesExecution) {}
     record Detail(Receipt receipt,List<Map<String,Object>> decisions,List<Map<String,Object>> checks) {}
+    record Handoff(long deploymentId,long revisionId) {}
     private static final String SELECT="""
             SELECT r.*,a.status AS allocation_status,s.as_of FROM compute_reservation_receipt r
             JOIN gpu_allocation a ON a.id=r.allocation_id JOIN evidence_snapshot s ON s.id=r.snapshot_id
@@ -74,11 +75,34 @@ final class ComputeReservationService {
             j.update("UPDATE compute_queue SET status='CANCELLED',reason_code='NEEDS_PENDING_JOB',next_evaluate_at=NULL WHERE request_id=?",requestId);
             return waiting(requestId,"NEEDS_PENDING_JOB",null);
         }
-        queue.refreshLocked(nodeKey,nodeId);entry=queue.detail(requestId);
+        var rules=runner.pinActive();
+        var asOf=ComputeEvidenceService.now();
+        queue.refreshLocked(nodeKey,nodeId,rules,asOf);entry=queue.detail(requestId);
         if(entry.targetGroupId()==null)return waiting(requestId,"QUEUE_NO_TARGET",null);
-        long groupId=entry.targetGroupId();var rules=runner.pinActive();
+        long groupId=entry.targetGroupId();
         if(j.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='compute_restore_reservation'",Integer.class)>0 && j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE group_id=?",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RESTORING",null);
         if(j.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='deployment_recovery_spec'",Integer.class)>0 && j.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE group_id=? AND original_deployment_id IS NOT NULL AND status NOT IN ('COMPLETED','CANCELLED') AND recovery_state NOT IN ('RESTORED','NOT_REQUIRED')",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RECOVERY_OWED",null);
+        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts(nodeId,groupId,requestId),null);
+    }
+
+    // Called only by the recovery owner in its resource transaction, after refreshing the node queue.
+    Outcome reserveHandoffLocked(JsonNode body,ComputeQueueService.Entry entry,ComputeRuleRunner.Snapshot rules,
+                                 Instant asOf,JsonNode headFacts,Handoff handoff){
+        var j=store.jdbc();
+        long requestId=entry.requestId();
+        String state=j.queryForObject("SELECT status FROM compute_request WHERE id=? FOR UPDATE",String.class,requestId);
+        if(!List.of("SUBMITTED","APPROVED").contains(state)||!"WAITING".equals(entry.status()))
+            return waiting(requestId,"REQUEST_NOT_ACTIVE",null);
+        var jobs=j.queryForList("SELECT b.* FROM active_job a JOIN compute_job b ON b.id=a.job_id WHERE a.request_id=? FOR UPDATE",requestId);
+        Long jobId=jobs.isEmpty()?null:((Number)jobs.getFirst().get("id")).longValue();
+        if(jobId!=null&&(!"PENDING".equals(jobs.getFirst().get("status"))||
+                j.queryForObject("SELECT COUNT(*) FROM gpu_allocation WHERE job_id=?",Integer.class,jobId)>0))
+            return waiting(requestId,"NEEDS_PENDING_JOB",null);
+        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts,handoff);
+    }
+
+    JsonNode headFacts(long nodeId,long groupId,long requestId){
+        var j=store.jdbc();
         var queueRows=j.queryForList("""
                 SELECT request_id,priority,DATE_FORMAT(submitted_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS submitted_at
                 FROM compute_queue WHERE node_id=? AND target_group_id=? AND status='WAITING'
@@ -86,7 +110,15 @@ final class ComputeReservationService {
                 """,nodeId,groupId);
         var headFacts=json.createObjectNode().put("requestId",requestId);var candidates=headFacts.putArray("queue");
         for(var row:queueRows)candidates.addObject().put("requestId",((Number)row.get("request_id")).longValue()).put("priority",((Number)row.get("priority")).longValue()).put("submittedAt",row.get("submitted_at").toString());
-        var head=evaluate(rules,"R-12",headFacts);if(head.result()!=Status.PASS)return waiting(requestId,"QUEUE_NOT_HEAD",null);
+        return headFacts;
+    }
+
+    private Outcome reserveHeadLocked(JsonNode body,ComputeQueueService.Entry entry,Long jobId,ComputeRuleRunner.Snapshot rules,
+                                      Instant asOf,JsonNode headFacts,Handoff handoff){
+        var j=store.jdbc();
+        long requestId=entry.requestId(),nodeId=entry.nodeId(),groupId=entry.targetGroupId();
+        var head=evaluate(rules,"R-12",headFacts);
+        if(head.result()!=Status.PASS)return waiting(requestId,head.reasonCode(),null);
         var group=j.queryForMap("SELECT * FROM gpu_group WHERE id=? FOR UPDATE",groupId);
         var holds=j.queryForList("SELECT * FROM hold_period WHERE group_id=? AND ended_at IS NULL FOR UPDATE",groupId);
         var pending=j.queryForList("SELECT id FROM gpu_allocation WHERE group_id=? AND status='PENDING' FOR UPDATE",Long.class,groupId);
@@ -96,17 +128,30 @@ final class ComputeReservationService {
         if(!holds.isEmpty()&&holds.getFirst().get("allocation_id")!=null)return waiting(requestId,"GROUP_HELD",null);
         if(!j.queryForList("SELECT id FROM gpu_allocation WHERE group_id=? AND status='OCCUPIED' FOR UPDATE",Long.class,groupId).isEmpty())return waiting(requestId,"GROUP_LEDGER_MISMATCH",null);
         var proposal=(ObjectNode)body.deepCopy();proposal.put("mode","PLAN");Long restoreRevision=null;
-        if(!holds.isEmpty()){
+        if(handoff!=null){
+            if(!holds.isEmpty())return waiting(requestId,"GROUP_HELD",null);
+            proposal.put("deploymentRuntimeId",handoff.deploymentId());
+            restoreRevision=handoff.revisionId();
+        }else if(!holds.isEmpty()){
             proposal.put("pausedDeploymentId",((Number)holds.getFirst().get("deployment_id")).longValue());
             restoreRevision=(Long)holds.getFirst().get("deployment_revision_id");
             if(restoreRevision==null) return waiting(requestId,"MISSING_RESTORE_REVISION",null);
         }
-        var projected=projections.project(proposal);var captured=projected.evidenceSnapshot();
+        var projected=projections.projectLocked(proposal,rules,asOf);var captured=projected.evidenceSnapshot();
         if(projected.run().ruleSetId()!=rules.ruleSetId() || !Objects.equals(projected.run().targetGroupId(),groupId))throw new BizException("预留过程中规则集合或目标不一致，请重评");
         var projectedChecks=new ArrayList<ComputeCapacityProjector.Check>();
         for(var c:projected.checks())projectedChecks.add(new ComputeCapacityProjector.Check(rules.rules().stream().filter(r->r.ruleVersionId()==c.ruleVersionId()).findFirst().orElseThrow(),Status.valueOf(c.result()),c.reasonCode(),c.facts(),c.output()));
         var admissionFacts=ComputeEvidenceAdmission.facts(captured,json);
         var ledger=captured.evidence().getFirst().values();
+        if(handoff!=null){
+            var spec=ledger.path("activeJob").isObject()?ledger.path("activeJob"):ledger.path("request");
+            if(!"TRAINING".equals(spec.path("type_code").asText())||projected.output().path("gpuCount").asLong()!=2)
+                return waiting(requestId,"HANDOFF_REQUIRES_TWO_CARD_TRAINING",projected.run().id());
+            for(String code:List.of("R-02","R-03","R-14")){
+                var check=projected.check(code);
+                if(!"PASS".equals(check.result()))return waiting(requestId,check.reasonCode(),projected.run().id());
+            }
+        }
         if(ledger.path("activeJob").isObject()){
             var active=ledger.path("activeJob");var f=(ObjectNode)admissionFacts.path("R-01");f.set("gpuCount",active.path("effective_gpu_count"));
             var spec=(ObjectNode)active.path("effective_resource_spec").deepCopy();if(!spec.has("temporaryBytes"))spec.put("temporaryBytes",0);if(!spec.has("persistentBytes"))spec.put("persistentBytes",0);f.set("resourceSpec",spec);
@@ -114,6 +159,7 @@ final class ComputeReservationService {
         var specCheck=evaluate(rules,"R-01",admissionFacts.path("R-01"));
         if(specCheck.result()!=Status.PASS)return waiting(requestId,specCheck.reasonCode(),projected.run().id());
         for(var check:projectedChecks)if(check.result()==Status.ERROR||check.result()==Status.FAIL)return waiting(requestId,check.reasonCode(),projected.run().id());
+        if(handoff!=null&&!projected.deploymentStopped(restoreRevision))return waiting(requestId,"ORIGINAL_DEPLOYMENT_NOT_STOPPED",projected.run().id());
         if(holds.isEmpty())for(var evidence:captured.evidence())if(evidence.observationId()!=null&&"GPU".equals(evidence.values().path("subjectKind").asText())
                 && evidence.values().path("occupied").asBoolean() && ledger.path("cards").findValues("id").stream().anyMatch(id->id.asLong()==evidence.values().path("subjectId").asLong())){
             boolean inGroup=false;for(JsonNode c:ledger.path("cards"))if(c.path("id").asLong()==evidence.values().path("subjectId").asLong()&&c.path("group_id").asLong()==groupId)inGroup=true;
@@ -184,7 +230,7 @@ final class ComputeReservationService {
         var listed=f.putArray("checks");for(var c:checks){var row=listed.addObject().put("ruleCode",c.rule().ruleCode()).put("ruleVersion",c.rule().ruleVersion()).put("result",c.result().name());var refs=row.putArray("evidenceIds");for(var e:captured.evidence())refs.add(Long.toString(e.id()));}
         var audit=evaluate(rules,"R-10",f);if(audit.result()!=Status.PASS)throw new BizException("决策证据链核验失败");return audit;
     }
-    private ComputeCapacityProjector.Check evaluate(ComputeRuleRunner.Snapshot rules,String code,JsonNode facts){var r=rules.rules().stream().filter(v->code.equals(v.ruleCode())).findFirst().orElseThrow();var result=new ComputeRuleEvaluator().evaluateSnapshot(code,r.ruleVersion(),r.definition(),facts);return new ComputeCapacityProjector.Check(r,result.result(),result.reasonCode(),facts,json.valueToTree(result.output()));}
+    ComputeCapacityProjector.Check evaluate(ComputeRuleRunner.Snapshot rules,String code,JsonNode facts){var r=rules.rules().stream().filter(v->code.equals(v.ruleCode())).findFirst().orElseThrow();var result=new ComputeRuleEvaluator().evaluateSnapshot(code,r.ruleVersion(),r.definition(),facts);return new ComputeCapacityProjector.Check(r,result.result(),result.reasonCode(),facts,json.valueToTree(result.output()));}
     private boolean freshNow(ComputeEvidenceService.Detail captured){Instant now=Instant.now();return captured.evidence().stream().filter(e->e.observationId()!=null).allMatch(e->e.values().path("usable").asBoolean()&&ComputeResourceMath.evidenceValid(e.observedAt(),e.validUntil(),now,e.values().path("maxAgeSeconds").asLong()));}
     private Outcome waiting(long request,String reason,Long projection){store.jdbc().update("UPDATE compute_queue SET reason_code=?,updated_at=? WHERE request_id=? AND status='WAITING'",reason,utc(ComputeEvidenceService.now()),request);return new Outcome("WAITING",reason,null,null,null,projection,queue.detail(request),false);}
     private ComputeQueueService.Entry optionalQueue(long id){return store.jdbc().queryForObject("SELECT COUNT(*) FROM compute_queue WHERE request_id=?",Integer.class,id)==0?null:queue.detail(id);}
