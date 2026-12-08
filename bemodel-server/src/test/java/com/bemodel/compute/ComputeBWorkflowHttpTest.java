@@ -40,6 +40,26 @@ class ComputeBWorkflowHttpTest {
         assertEquals("RUNNING",state.path("step").asText(),state.toString());call("/api/compute/workflows/"+id+"/stop",Map.of(),h);
         for(int i=0;i<16&&!"DONE".equals(state.path("step").asText());i++)state=call("/api/compute/workflows/"+id+"/advance",Map.of(),h);
         assertEquals("DONE",state.path("step").asText(),state.toString());assertEquals("RESTORED",state.path("recovery_state").asText());
+        var trace=call("/api/compute/trace/requests/"+request,null,h);
+        assertEquals(request,trace.path("request").path("id").asLong());
+        assertFalse(trace.path("checks").isEmpty());assertFalse(trace.path("evidenceLinks").isEmpty());
+        assertTrue(trace.path("workflows").toString().contains("RESTORED"));
+        for(String forbidden:List.of("demo/train","notification_recipients","lease_token","input_json","receipt"))assertFalse(trace.toString().contains(forbidden),forbidden);
+        call("/api/compute/governance/scan",selection,h);call("/api/compute/governance/issues",null,h);
+        call("/api/compute/alerts/refresh",Map.of(),h);call("/api/compute/alerts",null,h);
+        for(String role:List.of("VIEWER","REVIEWER","EDITOR")){
+            var user=new com.bemodel.auth.PlatformUser();user.setUsername(role.toLowerCase());user.setRole(role);var headers=new HttpHeaders();headers.setBearerAuth(jwt.issue(user));
+            int expected="EDITOR".equals(role)?200:403;
+            for(String path:List.of("/api/compute/trace/requests/"+request,"/api/compute/governance/issues","/api/compute/alerts","/api/compute/alerts/unread-count"))
+                assertEquals(expected,http.exchange(path,HttpMethod.GET,new HttpEntity<>(headers),JsonNode.class).getStatusCode().value(),role+path);
+            assertEquals(expected,http.exchange("/api/compute/governance/scan",HttpMethod.POST,new HttpEntity<>(selection,headers),JsonNode.class).getStatusCode().value());
+            assertEquals(expected,http.exchange("/api/compute/alerts/refresh",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+            if(!"EDITOR".equals(role)){
+                assertEquals(403,http.exchange("/api/compute/governance/issues/1/verify",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+                assertEquals(403,http.exchange("/api/compute/alerts/1/read",HttpMethod.POST,new HttpEntity<>(Map.of(),headers),JsonNode.class).getStatusCode().value());
+            }
+        }
+        for(String path:List.of("/api/compute/trace/requests/"+request,"/api/compute/governance/issues","/api/compute/alerts"))assertEquals(401,http.getForEntity(path,JsonNode.class).getStatusCode().value());
         var viewer=new com.bemodel.auth.PlatformUser();viewer.setUsername("viewer");viewer.setRole("VIEWER");var vh=new HttpHeaders();vh.setBearerAuth(jwt.issue(viewer));assertEquals(403,http.exchange("/api/compute/deployments",HttpMethod.GET,new HttpEntity<>(vh),JsonNode.class).getStatusCode().value());assertEquals(403,http.exchange("/api/compute/deployments/2/recovery-specs",HttpMethod.POST,new HttpEntity<>(Map.of(),vh),JsonNode.class).getStatusCode().value());assertFalse(call("/api/compute/workflows/"+id,null,vh).has("notification_recipients"));
         assertEquals(401,http.getForEntity("/api/compute/workflows",JsonNode.class).getStatusCode().value());
         if("true".equals(System.getenv("COMPUTE_BROWSER_DEMO"))){

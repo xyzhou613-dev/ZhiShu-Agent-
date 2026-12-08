@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <el-alert v-if="computeMode" title="算力治理架构" description="申请 → 规则与证据 → 排队与事务预留 → 持久流程 → 模拟节点与回执 → 回收与部署恢复。下图展示平台本体、规范和映射关系。" type="info" :closable="false" />
     <!-- 顶部统计卡片 -->
     <el-card class="stats-card" v-loading="loading">
       <div class="stats-row">
@@ -91,6 +92,8 @@
 </template>
 
 <script setup>
+import { useRuntimeStore } from '../../store/runtime'
+const computeMode = computed(() => useRuntimeStore().computeMode)
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Search } from '@element-plus/icons-vue'

@@ -9,7 +9,13 @@
         </div>
       </div>
       <el-menu :default-active="activeMenu" router class="bm-menu">
+        <el-menu-item v-if="computeMode" index="/compute/overview"><el-icon><Platform /></el-icon><span>资源总览</span></el-menu-item>
         <el-menu-item v-if="computeMode" index="/compute"><el-icon><Platform /></el-icon><span>算力工作台</span></el-menu-item>
+        <template v-if="computeMode && canManageCompute">
+          <el-menu-item index="/compute/governance">算力数据治理</el-menu-item>
+          <el-menu-item index="/compute/trace">申请追溯</el-menu-item>
+          <el-menu-item index="/compute/alerts">流程告警</el-menu-item>
+        </template>
         <el-menu-item index="/architecture">
           <el-icon><Platform /></el-icon>
           <span>架构全貌</span>
@@ -28,19 +34,19 @@
             <el-icon><Notebook /></el-icon>
             <span>统一口径</span>
           </el-menu-item>
-          <el-menu-item index="/knowledge">
+          <el-menu-item v-if="!computeMode" index="/knowledge">
             <el-icon><Reading /></el-icon>
             <span>知识库</span>
           </el-menu-item>
-          <el-menu-item index="/ask">
+          <el-menu-item v-if="!computeMode" index="/ask">
             <el-icon><ChatDotRound /></el-icon>
             <span>智能问数</span>
           </el-menu-item>
-          <el-menu-item index="/link">
+          <el-menu-item v-if="!computeMode" index="/link">
             <el-icon><Share /></el-icon>
             <span>链路追溯</span>
           </el-menu-item>
-          <el-menu-item index="/trace">
+          <el-menu-item v-if="!computeMode" index="/trace">
             <el-icon><Connection /></el-icon>
             <span>证据链</span>
           </el-menu-item>
@@ -49,7 +55,7 @@
             <span>数据治理</span>
           </el-menu-item>
         </el-menu-item-group>
-        <el-menu-item-group>
+        <el-menu-item-group v-if="!computeMode">
           <template #title>应用场景</template>
           <el-menu-item index="/flow">
             <el-icon><Tickets /></el-icon>
@@ -72,7 +78,7 @@
             <span>AI查询比对</span>
           </el-menu-item>
         </el-menu-item-group>
-        <el-menu-item-group>
+        <el-menu-item-group v-if="!computeMode">
           <template #title>本体演化</template>
           <el-menu-item index="/evolve">
             <el-icon><Opportunity /></el-icon>
@@ -148,8 +154,9 @@
     </el-container>
 
     <!-- 巡检告警 -->
-    <el-drawer v-model="noticeVisible" title="巡检告警" size="480px">
-      <div class="notice-toolbar">
+    <el-drawer v-model="noticeVisible" :title="computeMode ? '算力告警' : '巡检告警'" size="480px">
+      <div v-if="computeMode"><p>流程失败、恢复等待与人工处理在算力告警中查看。已读不代表通知投递成功或资源已恢复。</p><el-button v-if="canManageCompute" @click="noticeVisible=false; router.push('/compute/alerts')">打开算力告警</el-button></div>
+      <div v-if="!computeMode" class="notice-toolbar">
         <el-button
           v-if="!userStore.isViewer"
           size="small"
@@ -165,7 +172,7 @@
         >全部已读</el-button>
         <span class="notice-tip">指标巡检每 5 分钟自动执行，也可手动触发</span>
       </div>
-      <div v-loading="loadingNotices">
+      <div v-if="!computeMode" v-loading="loadingNotices">
         <div
           v-for="n in notices"
           :key="n.id"
@@ -213,6 +220,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Platform, Collection, Connection, Notebook, ChatDotRound, Share, Tickets, FirstAidKit, Stamp, Service, DataAnalysis, Opportunity, Reading, Aim, ArrowDown, Bell } from '@element-plus/icons-vue'
 import { useUserStore } from '../store/user'
+import { useRuntimeStore } from '../store/runtime'
 import { version as appVersion } from '../../package.json'
 import { getLlmRoutes } from '../api/release'
 import { listOntologyMisses } from '../api/ontology'
@@ -227,13 +235,9 @@ import {
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
-const computeMode = ref(false)
-onMounted(async () => {
-  try {
-    const response = await fetch('/api/compute/runtime', { headers: { Authorization: `Bearer ${userStore.token}` } })
-    if (response.ok) computeMode.value = (await response.json()).code === 0
-  } catch { /* 算力菜单仅在该模块可用时展示。 */ }
-})
+const runtimeStore = useRuntimeStore()
+const computeMode = computed(() => runtimeStore.computeMode)
+const canManageCompute = computed(() => ['ADMIN', 'EDITOR'].includes(userStore.user?.role))
 const activeMenu = computed(() => route.path)
 const avatarText = computed(() => (userStore.user?.displayName || '用').charAt(0))
 
@@ -256,6 +260,12 @@ const noticePageSize = 20
 
 const loadUnreadCount = async () => {
   try {
+    if (computeMode.value) {
+      if (!canManageCompute.value) { unreadCount.value = 0; return }
+      const response = await fetch('/api/compute/alerts/unread-count', { headers: { Authorization: `Bearer ${userStore.token}` } })
+      if (response.ok) unreadCount.value = (await response.json()).data?.count || 0
+      return
+    }
     const res = await unreadNoticeCount()
     unreadCount.value = res.count
   } catch {
@@ -277,7 +287,7 @@ const loadNotices = async (page = 1) => {
 
 const openNoticeDrawer = () => {
   noticeVisible.value = true
-  loadNotices(1)
+  if (!computeMode.value) loadNotices(1)
 }
 
 const doRead = async (n) => {
@@ -327,6 +337,7 @@ const loadLlmRoutes = async () => {
 }
 
 const loadMissCount = async () => {
+  if (computeMode.value) return
   try {
     const res = await listOntologyMisses()
     pendingMissCount.value = res.pendingCount || 0

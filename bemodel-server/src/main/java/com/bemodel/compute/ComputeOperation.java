@@ -65,6 +65,8 @@ enum ComputeOperation {
 
     DATA_ASSET_QUERY("查询数据资产登记", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     DATA_ASSET_WRITE("修改数据资产登记", Kind.WRITE, "ADMIN", "EDITOR"),
+    GOVERNANCE_SCAN("检查与核实算力数据质量", Kind.WRITE, "ADMIN", "EDITOR"),
+    ALERT_REVIEW("刷新及已读算力告警", Kind.WRITE, "ADMIN", "EDITOR"),
 
     RUNTIME_QUERY("查询运行环境", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     ACCESS_POLICY_QUERY("查询权限目录", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),

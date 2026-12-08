@@ -11,6 +11,7 @@ import java.util.*;
 @Service @Profile("compute")
 final class ComputeWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required=false) ComputePreemptionWorkflow preemption;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) ComputeAlertService alerts;
     private final ComputeDatabase.Store store;private final ComputeActionService actions;
     private final ComputeCapacityProjectionService projections;private final ObjectMapper json;
     ComputeWorkflowService(ComputeDatabase.Store store,ComputeActionService actions,ComputeCapacityProjectionService projections,ObjectMapper json){this.store=store;this.actions=actions;this.projections=projections;this.json=json;}
@@ -44,6 +45,10 @@ final class ComputeWorkflowService {
             else throw new BizException("未知流程步骤");
         }catch(RuntimeException e){store.jdbc().update("UPDATE workflow_run SET last_error=?,recovery_state=CASE WHEN step='RESTORE_CHECK' THEN 'WAITING' ELSE recovery_state END WHERE id=? AND lease_token=?",e instanceof BizException?e.getMessage():"流程推进失败，请核对服务端日志或重试",id,token);org.slf4j.LoggerFactory.getLogger(getClass()).debug("Workflow step failed: {}",id,e);}
         finally{store.jdbc().update("UPDATE workflow_run SET lease_token=NULL,lease_until=NULL,next_run_at=CASE WHEN status IN ('COMPLETED','CANCELLED') THEN NULL ELSE ? END WHERE id=? AND lease_token=?",LocalDateTime.ofInstant(Instant.now().plusSeconds(5),ZoneOffset.UTC),id,token);}
+        if(alerts!=null) {
+            try { alerts.refreshWorkflow(id); }
+            catch(RuntimeException e) { org.slf4j.LoggerFactory.getLogger(getClass()).warn("流程告警同步失败，待告警刷新补齐 workflow={}",id,e); }
+        }
         return detail(id);
     }
     void act(Map<String,Object> w,String token){long id=n(w,"id");String step=w.get("step").toString();String key="workflow:"+id+":"+step+":"+w.get("row_version");
