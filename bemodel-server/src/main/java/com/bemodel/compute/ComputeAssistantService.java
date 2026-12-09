@@ -63,7 +63,7 @@ final class ComputeAssistantService {
         String text = question == null ? "" : question.trim();
         var parsed = ComputeAssistantRouter.parse(text);
         String mode = "RULE";
-        if (ComputeAssistantRouter.UNKNOWN.equals(parsed.intent())) {
+        if (parsed.modelEligible()) {
             if (llm.enabled()) {
                 var byModel = classify(text);
                 if (byModel != null) {
@@ -312,7 +312,9 @@ final class ComputeAssistantService {
                 + " 条，流程 " + size(trace, "workflows") + " 条，动作 " + size(trace, "actions")
                 + " 条，事件 " + size(trace, "events") + " 条。快照是决策当时的封存数据，当前账本不等于历史回放。";
         Map<String, Object> facts = new LinkedHashMap<>();
-        facts.put("request", request);
+        var requestFacts = new LinkedHashMap<String,Object>();
+        for (String key : List.of("id", "project_id", "task_type_id", "requested_gpu_count", "status", "submitted_at")) requestFacts.put(key, request.get(key));
+        facts.put("request", requestFacts);
         facts.put("counts", Map.of("decisions", decisions.size(), "checks", size(trace, "checks"),
                 "evidenceLinks", size(trace, "evidenceLinks"), "snapshots", size(trace, "snapshots"),
                 "evidence", size(trace, "evidence"), "workflows", size(trace, "workflows"),
@@ -384,12 +386,17 @@ final class ComputeAssistantService {
             if (body.startsWith("```")) {
                 body = body.replaceFirst("^```[a-zA-Z]*\\s*", "").replaceFirst("\\s*```$", "");
             }
-            JsonNode node = json.readTree(body);
+            JsonNode node = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
             String intent = node.path("intent").asText("").trim().toUpperCase(Locale.ROOT);
             if (!INTENTS.contains(intent) || ComputeAssistantRouter.UNKNOWN.equals(intent)) return null;
-            Long id = node.path("id").isIntegralNumber() ? node.path("id").asLong() : null;
+            if (!node.isObject() || node.size() != 2 || !node.has("intent") || !node.has("id") || !node.path("intent").isTextual()) return null;
+            JsonNode number = node.path("id");
+            Long id = number.isIntegralNumber() && number.canConvertToLong() ? number.asLong() : null;
             var parsed = new ComputeAssistantRouter.Parsed(intent, id, null);
-            if (parsed.needsId() && (id == null || id < 1)) return null;
+            if (parsed.needsId() && (id == null || id < 1 || !ComputeAssistantRouter.containsExactId(question,id))) return null;
+            if (!parsed.needsId() && !number.isNull()) return null;
+            // 模型仅补充只读分类；写意图必须由确定性路由识别具体主体。
+            if (Set.of("STOP_WORKFLOW", "CANCEL_REQUEST").contains(intent)) return null;
             return parsed;
         } catch (Exception e) {
             return null;
