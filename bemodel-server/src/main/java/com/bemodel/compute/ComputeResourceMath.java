@@ -25,6 +25,10 @@ public final class ComputeResourceMath {
         if(requestPriority<0||deploymentPriority<0||groupCards<=0) throw new IllegalArgumentException("抢占字段非法");
         return "DEPLOYMENT".equals(holderKind)&&"TRAIN".equals(taskType)&&registered&&Set.of("A","B").contains(group)&&groupCards>1&&requestPriority>deploymentPriority;
     }
+    static boolean supportsPreemptionTrainingSize(String groupCode, long gpuCount) {
+        return ("B".equals(groupCode) && gpuCount == 2)
+                || ("A".equals(groupCode) && (gpuCount == 3 || gpuCount == 4));
+    }
     public static <T> List<T> reservedCards(List<T> group,List<T> used){return ComputeNormGuards.reservedCards(group,used);}
     public static boolean evidenceValid(Instant observedAt,Instant validUntil,Instant asOf,long maxAgeSeconds){
         if(observedAt==null||validUntil==null||asOf==null||maxAgeSeconds<=0) return false;

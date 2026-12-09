@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 import java.time.*;
 import java.util.*;
 
-/** B-group steps in the existing workflow, lease and N-12 action journal; not another scheduler. */
+/** Deployment preemption and recovery steps in the existing workflow and action journal. */
 @Service @Profile("compute")
 final class ComputePreemptionWorkflow {
  @org.springframework.beans.factory.annotation.Autowired ComputeReservationService decisions;
@@ -18,9 +18,11 @@ final class ComputePreemptionWorkflow {
  private final ComputeQueueService queue;private final ObjectMapper json;private final ObjectProvider<ComputeSimulatorService> simulator;
  ComputePreemptionWorkflow(ComputeDatabase.Store store,ComputeActionService actions,ComputeCapacityProjectionService projections,ComputeQueueService queue,ObjectMapper json,ObjectProvider<ComputeSimulatorService> simulator){this.store=store;this.actions=actions;this.projections=projections;this.queue=queue;this.json=json;this.simulator=simulator;}
  Map<String,Object> pin(Map<String,Object> receipt,Map<String,Object> allocation){var j=store.jdbc();
-  if(!"B".equals(allocation.get("group_code"))||n(allocation,"effective_gpu_count")!=2||receipt.get("restore_revision_id")==null)throw new BizException("仅支持空闲 FLEX 单卡或 B 组两卡抢占");
-  var holds=j.queryForList("SELECT h.*,d.preemptible,t.type_code FROM hold_period h JOIN deployment d ON d.id=h.deployment_id JOIN compute_job b ON b.id=? JOIN task_type t ON t.id=b.task_type_id WHERE h.id=? AND h.group_id=? AND h.ended_at IS NULL FOR UPDATE",receipt.get("job_id"),allocation.get("current_hold_id"),receipt.get("group_id"));
-  if(holds.size()!=1)throw new BizException("B 组实际部署持有不存在");var hold=holds.getFirst();
+  String groupCode=(String)allocation.get("group_code");
+  if(!ComputeResourceMath.supportsPreemptionTrainingSize(groupCode,n(allocation,"effective_gpu_count"))||receipt.get("restore_revision_id")==null)
+   throw new BizException("仅支持空闲 FLEX 单卡、B 组两卡或 A 组三至四卡训练抢占");
+  var holds=j.queryForList("SELECT h.*,d.preemptible,t.type_code FROM hold_period h JOIN deployment d ON d.id=h.deployment_id AND d.group_id=h.group_id JOIN compute_job b ON b.id=? JOIN task_type t ON t.id=b.task_type_id WHERE h.id=? AND h.group_id=? AND h.ended_at IS NULL FOR UPDATE",receipt.get("job_id"),allocation.get("current_hold_id"),receipt.get("group_id"));
+  if(holds.size()!=1)throw new BizException("目标卡组的实际部署持有不存在");var hold=holds.getFirst();
   if(!bool(hold.get("preemptible"))||!"TRAINING".equals(hold.get("type_code"))||!Objects.equals(hold.get("deployment_revision_id"),receipt.get("restore_revision_id")))throw new BizException("抢占配置或实际持有修订与正式预留不一致");
   var specs=j.queryForList("SELECT * FROM deployment_recovery_spec WHERE revision_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE",receipt.get("restore_revision_id"));if(specs.isEmpty())throw new BizException("MISSING_RESTORE_REQUIREMENTS：请先显式登记实际修订的恢复需求及 harness 团队");
   var spec=specs.getFirst();if(!"NONE".equals(spec.get("gpu_interconnect")))throw new BizException("UNKNOWN_INTERCONNECT：未登记真实组互联能力，不能批准恢复");
@@ -49,7 +51,7 @@ final class ComputePreemptionWorkflow {
    case "HEALTH_CHECK","ABORT_HEALTH" -> {var a=action(w,"HEALTH_CHECK",false);if("SUCCEEDED".equals(a.status())&&a.receipt().path("healthy").asBoolean())wf.transition(id,token,"ABORT_HEALTH".equals(step)?"ABORT_RESUME":"RESUME_TRAFFIC",null);else if("FAILED".equals(a.status()))throw new BizException("RESTORE_HEALTH_FAILED：禁止接回流量，恢复责任保留");}
    case "RESUME_TRAFFIC","ABORT_RESUME" -> {var a=action(w,"RESUME_TRAFFIC",false);if("SUCCEEDED".equals(a.status())&&a.receipt().path("acceptingTraffic").asBoolean()){if("ABORT_RESUME".equals(step))cancelUnchanged(wf,w,token,w.get("end_reason")==null?"CANCELLED":w.get("end_reason").toString());else store.transactions().executeWithoutResult(tx->{wf.owned(id,token);store.jdbc().update("UPDATE deployment SET status='RUNNING' WHERE id=?",w.get("original_deployment_id"));store.jdbc().update("UPDATE workflow_run SET recovery_state='RESTORED' WHERE id=?",id);wf.move(id,"RESTORED_NOTICE",null);});}else if("FAILED".equals(a.status()))throw new BizException("RESUME_FAILED：未确认接流量，保留进度");}
    case "RESTORED_NOTICE" -> {var a=action(w,"NOTIFY",true);if("SUCCEEDED".equals(a.status())){requireNotification(w,a,"RESTORED");store.transactions().executeWithoutResult(tx->{var current=wf.owned(id,token);done(current);wf.event(current,"WORKFLOW_DEPLOYMENT_RESTORED");});}else throw new BizException("RESTORED_NOTIFY_PENDING：部署已恢复，通知仍需核对或安全重试");}
-   default -> throw new BizException("未知 B 组流程步骤");
+   default -> throw new BizException("未知抢占恢复流程步骤");
   }
  }
  private ComputeActionService.Action existing(Map<String,Object>w){var rows=store.jdbc().queryForList("SELECT id FROM execution_action WHERE idempotency_key=?",key(w));return rows.isEmpty()?null:actions.get(n(rows.getFirst(),"id"));}
@@ -68,8 +70,8 @@ final class ComputePreemptionWorkflow {
  private void originalHeld(Map<String,Object>w){var j=store.jdbc();if(j.queryForObject("SELECT COUNT(*) FROM hold_period h JOIN gpu_group g ON g.current_hold_id=h.id JOIN gpu_allocation a ON a.id=g.pending_allocation_id WHERE h.id=? AND h.deployment_id=? AND h.deployment_revision_id=? AND h.ended_at IS NULL AND a.job_id=? AND a.status='PENDING'",Integer.class,w.get("original_hold_id"),w.get("original_deployment_id"),w.get("restore_revision_id"),w.get("job_id"))!=1)throw new BizException("原持有或训练预留归属已变化");}
  private void handover(ComputeWorkflowService wf,Map<String,Object>w,String token){wf.resourceTransactions().executeWithoutResult(tx->{var current=wf.resourceLocked(n(w,"id"),token);originalHeld(current);var p=projections.project(proposal(current,false));long set=store.jdbc().queryForObject("SELECT rule_set_id FROM compute_reservation_receipt WHERE job_id=?",Long.class,current.get("job_id"));if(p.run().ruleSetId()!=set||!"FEASIBLE".equals(p.run().feasibility()))throw new BizException("HANDOVER_RECHECK_FAILED");fresh(p);guard(current,"HANDOVER",p,true);
   var stopped=store.jdbc().queryForList("SELECT id FROM execution_action WHERE workflow_run_id=? AND action_type='STOP' AND status='SUCCEEDED'",Long.class,current.get("id"));if(stopped.size()!=1)throw new BizException("缺少唯一原部署停服确认");confirmedStopped(actions.get(stopped.getFirst()));if(runtime(p,current).path("running").asBoolean(true))throw new BizException("原部署现场仍在运行");
-  var cards=store.jdbc().queryForList("SELECT ag.gpu_id FROM allocation_gpu ag JOIN gpu_allocation a ON a.id=ag.allocation_id WHERE a.job_id=?",Long.class,current.get("job_id"));if(cards.size()!=2)throw new BizException("两卡成员不完整");free(p,cards);
-  var j=store.jdbc();var at=utc();j.update("UPDATE hold_period SET ended_at=? WHERE id=?",at,current.get("original_hold_id"));j.update("UPDATE deployment SET status='STOPPED' WHERE id=?",current.get("original_deployment_id"));activateTraining(wf,current,wf.allocation(current),"WORKFLOW_PREEMPTION_HANDOVER");fresh(p);
+  free(p,groupCards(n(current,"group_id")));
+  var j=store.jdbc();var at=utc();j.update("UPDATE hold_period SET ended_at=? WHERE id=?",at,current.get("original_hold_id"));j.update("UPDATE deployment SET status='STOPPED' WHERE id=?",current.get("original_deployment_id"));activateTraining(wf,current,wf.allocation(current),at,"WORKFLOW_PREEMPTION_HANDOVER");fresh(p);
  });}
  private void cancelUnchanged(ComputeWorkflowService wf,Map<String,Object>w,String token,String reason){wf.resourceTransactions().executeWithoutResult(tx->{var current=wf.resourceLocked(n(w,"id"),token);originalHeld(current);cancelAllocation(wf,current,reason);store.jdbc().update("UPDATE workflow_run SET recovery_state=?,end_reason=? WHERE id=?","NOTIFY".equals(current.get("step"))?"NOT_REQUIRED":"RESTORED",reason,current.get("id"));current.put("end_reason",reason);done(current);wf.event(current,"WORKFLOW_PREEMPTION_CANCELLED");});}
  private void abortStopped(ComputeWorkflowService wf,Map<String,Object>w,String token){wf.resourceTransactions().executeWithoutResult(tx->{var current=wf.resourceLocked(n(w,"id"),token);originalHeld(current);var rows=store.jdbc().queryForList("SELECT id FROM execution_action WHERE workflow_run_id=? AND action_type='STOP' AND status='SUCCEEDED'",Long.class,current.get("id"));if(rows.size()!=1)throw new BizException("原停服尚未确认");confirmedStopped(actions.get(rows.getFirst()));cancelAllocation(wf,current,"CANCELLED");var at=utc();store.jdbc().update("UPDATE hold_period SET ended_at=? WHERE id=?",at,current.get("original_hold_id"));store.jdbc().update("UPDATE gpu_group SET current_hold_id=NULL WHERE id=? AND current_hold_id=?",current.get("group_id"),current.get("original_hold_id"));store.jdbc().update("UPDATE deployment SET status='STOPPED' WHERE id=?",current.get("original_deployment_id"));wf.move(n(current,"id"),"RESTORE_CHECK","CANCELLED");});}
@@ -88,7 +90,7 @@ final class ComputePreemptionWorkflow {
    var rules=projections.runner.pinActive();
    var asOf=ComputeEvidenceService.now();
    Long previousHead=queue.headId(nodeId,groupId);
-   // All candidate requests are locked by resourceLocked. Refresh can change B membership,
+   // All candidate requests are locked by resourceLocked. Refresh can change the group's membership,
    // but only one candidate is evaluated for reservation after the new order is known.
    var refreshed=queue.refreshLocked(nodeKey,nodeId,rules,asOf);
    Long headId=queue.headId(nodeId,groupId);
@@ -129,7 +131,7 @@ final class ComputePreemptionWorkflow {
      return;
     }
    }else{
-    plan.put("queueReasonCode",plan.has("previousQueueHead")?plan.path("previousQueueHead").path("reasonCode").asText():"NO_B_QUEUE_HEAD");
+    plan.put("queueReasonCode",plan.has("previousQueueHead")?plan.path("previousQueueHead").path("reasonCode").asText():"NO_"+group.get("group_code")+"_QUEUE_HEAD");
    }
 
    var p=projections.projectLocked(proposal(current,true),rules,asOf);
@@ -223,11 +225,9 @@ final class ComputePreemptionWorkflow {
    var p=projections.project(body);
    if(!Objects.equals(p.run().targetGroupId(),n(current,"group_id"))||!"FEASIBLE".equals(p.run().feasibility())
            ||!p.deploymentStopped(n(current,"restore_revision_id")))throw new BizException("CONTINUATION_RECHECK_FAILED");
-   var cards=j.queryForList("SELECT gpu_id FROM allocation_gpu WHERE allocation_id=?",Long.class,a.get("id"));
-   if(cards.size()!=2)throw new BizException("接续训练的两卡成员不完整");
    fresh(p);
-   free(p,cards);
-   activateTraining(wf,current,a,"WORKFLOW_CONTINUATION_HANDOVER");
+   free(p,groupCards(n(current,"group_id")));
+   activateTraining(wf,current,a,utc(),"WORKFLOW_CONTINUATION_HANDOVER");
    fresh(p);
    wf.owned(id,token);
   });
@@ -249,9 +249,9 @@ final class ComputePreemptionWorkflow {
   return p.evidenceSnapshot().evidence().stream().map(ComputeEvidenceService.Evidence::values).anyMatch(v->
           "GPU".equals(v.path("subjectKind").asText())&&cards.contains(v.path("subjectId").asLong())&&v.path("occupied").asBoolean());
  }
- private void activateTraining(ComputeWorkflowService wf,Map<String,Object> current,Map<String,Object> a,String event){
+ private void activateTraining(ComputeWorkflowService wf,Map<String,Object> current,Map<String,Object> a,LocalDateTime at,String event){
   var j=store.jdbc();
-  var at=utc();
+  // The activation trigger checks allocation_gpu against the job's effective GPU count.
   if(j.update("UPDATE gpu_allocation SET status='OCCUPIED',activated_at=? WHERE id=? AND status='PENDING'",at,a.get("id"))!=1)
    throw new BizException("训练预留已变化");
   long hold=ComputeReleaseBridge.insert(j,"INSERT INTO hold_period(group_id,allocation_id,started_at) VALUES(?,?,?)",current.get("group_id"),a.get("id"),at);

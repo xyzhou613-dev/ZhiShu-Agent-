@@ -2,6 +2,8 @@ package com.bemodel.compute;
 import com.bemodel.common.BizException;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.ObjectProvider;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,6 +100,136 @@ class ComputePreemptionDatabaseTest {
   assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type IN ('DRAIN','STOP')",Integer.class,second));
   assertEquals(1,reservations(candidate));
  }
+ @ParameterizedTest
+ @CsvSource({"3,4", "4,3"})
+ void aGroupTransfersBetweenTrainingSizesAndRestoresPinnedRevision(int firstSize,int secondSize){
+  f.fresh();
+  long firstRequest=enqueueNext(1024,firstSize);
+  var reserved=f.reservations.reserve(queueBody(firstRequest));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
+  var missing=assertThrows(BizException.class,()->f.wf.create(reserved.receipt().id()));
+  assertTrue(missing.getMessage().contains("MISSING_RESTORE_REQUIREMENTS"));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));
+
+  long spec=registerA(1L<<30);
+  long first=((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
+  assertEquals("A",detail(first).get("group_code"));
+  assertEquals("PENDING",f.allocation(first));
+  assertEquals(1L,aGroupHold());
+  reach(first,"HANDOVER");
+  assertEquals(1L,aGroupHold());
+  assertFalse(f.sim.state("a800-demo").path("deployments").path("1").path("running").asBoolean());
+  reach(first,"RUNNING");
+  assertAGroupTraining(first,firstSize);
+  assertTrue(f.j.queryForObject("""
+          SELECT h.ended_at=a.activated_at
+          FROM hold_period h JOIN gpu_allocation a ON a.job_id=(SELECT job_id FROM workflow_run WHERE id=?)
+          WHERE h.id=1
+          """,Boolean.class,first));
+
+  long candidate=enqueueNext(1024,secondSize);
+  assertEquals("GROUP_RECOVERY_OWED",f.reservations.reserve(queueBody(candidate)).reasonCode());
+  requestStop(first);
+  next(first,"DONE");
+  assertEquals("HANDOFF",closure(first).path("outcome").asText());
+  long second=successor(first);
+  assertEquals(candidate,closure(first).path("next_request_id").asLong());
+  assertEquals("TRANSFERRED",detail(first).get("recovery_state"));
+  for(String key:List.of("original_deployment_id","original_hold_id","restore_revision_id","restore_spec_id"))
+   assertEquals(detail(first).get(key),detail(second).get(key));
+  assertEquals(spec,((Number)detail(second).get("restore_spec_id")).longValue());
+  assertEquals("PENDING",f.allocation(second));
+  assertEquals(1,reservations(candidate));
+
+  long newer=ComputeReleaseBridge.insert(f.j,"""
+          INSERT INTO deployment_revision(deployment_id,version,image_ref,command_args,mounts,health_check,memory_bytes)
+          VALUES(1,2,'demo/model-a-new','[]','[]','{}',1024)
+          """);
+  f.j.update("UPDATE deployment SET current_revision_id=? WHERE id=1",newer);
+  registerA(90L<<30);
+  restart();
+  reach(second,"RUNNING");
+  assertAGroupTraining(second,secondSize);
+  assertEquals(0,f.j.queryForObject("""
+          SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type IN ('NOTIFY','DRAIN','STOP')
+          """,Integer.class,second));
+  requestStop(second);
+  reach(second,"HEALTH_CHECK");
+  var deployment=f.sim.state("a800-demo").path("deployments").path("1");
+  assertEquals(1,deployment.path("revisionId").asLong());
+  assertEquals(4,deployment.path("gpuIds").size());
+  assertFalse(deployment.path("acceptingTraffic").asBoolean());
+  next(second,"RESUME_TRAFFIC");
+  assertFalse(f.sim.state("a800-demo").path("deployments").path("1").path("acceptingTraffic").asBoolean());
+  reach(second,"DONE");
+  assertTrue(f.sim.state("a800-demo").path("deployments").path("1").path("acceptingTraffic").asBoolean());
+  assertEquals("RESTORED",detail(second).get("recovery_state"));
+  assertEquals("RESTORE",closure(second).path("outcome").asText());
+  assertEquals(1L,f.j.queryForObject("SELECT deployment_revision_id FROM hold_period WHERE id=?",Long.class,aGroupHold()));
+  assertEquals(newer,f.j.queryForObject("SELECT current_revision_id FROM deployment WHERE id=1",Long.class));
+ }
+
+ @Test void aGroupWaitsForCapacityAndTheFourthCardAfterThreeCardTraining(){
+  registerA(1L<<30);
+  f.fresh();
+  long candidate=enqueueNext(1024,3);
+  var reserved=f.reservations.reserve(queueBody(candidate));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
+  long id=((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
+  requestStop(id);
+  long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);
+  f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",40L<<30);
+  next(id,"RESTORE_CHECK");
+  assertEquals("WAITING",detail(id).get("recovery_state"));
+  assertEquals("WAIT_RESOURCE",closure(id).path("outcome").asText());
+  assertEquals("RECOVERY_NO_CAPACITY",closure(id).path("reason_code").asText());
+  long capacityDecision=closure(id).path("id").asLong();
+
+  f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);
+  var state=f.json.createObjectNode();
+  state.putArray("gpus").addObject().put("id",4).put("healthy",false);
+  f.sim.configure("a800-demo",state);
+  next(id,"RESTORE_CHECK");
+  assertEquals("WAIT_RESOURCE",closure(id).path("outcome").asText());
+  assertEquals("RECOVERY_UNHEALTHY",closure(id).path("reason_code").asText());
+  assertEquals(capacityDecision,closure(id).path("supersedes_decision_id").asLong());
+  assertEquals("RELEASED",f.allocation(id));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='RESTORE'",Integer.class,id));
+  state.withArray("gpus").removeAll().addObject().put("id",4).put("healthy",true);
+  f.sim.configure("a800-demo",state);
+  reach(id,"DONE");
+  assertEquals("RESTORED",detail(id).get("recovery_state"));
+ }
+
+ private long registerA(long vram){
+  var body=f.json.createObjectNode().put("revisionId",1).put("vramBytesPerGpu",vram)
+          .put("gpuInterconnect","NONE").put("harnessTeamId",1).put("declaration","Isolated model A recovery fixture");
+  return ((Number)specs.register(1,body).get("id")).longValue();
+ }
+
+ private Long aGroupHold(){
+  return f.j.queryForObject("SELECT current_hold_id FROM gpu_group WHERE id=1",Long.class);
+ }
+
+ private void assertAGroupTraining(long workflow,int size){
+  long job=((Number)detail(workflow).get("job_id")).longValue();
+  assertEquals("OCCUPIED",f.allocation(workflow));
+  assertEquals(aGroupHold(),f.j.queryForObject("""
+          SELECT h.id FROM hold_period h JOIN gpu_allocation a ON a.id=h.allocation_id
+          WHERE a.job_id=? AND h.group_id=1 AND h.ended_at IS NULL
+          """,Long.class,job));
+  var gpus=f.j.queryForList("""
+          SELECT ag.gpu_id FROM allocation_gpu ag JOIN gpu_allocation a ON a.id=ag.allocation_id
+          WHERE a.job_id=? ORDER BY ag.gpu_id
+          """,Long.class,job);
+  assertEquals(List.of(1L,2L,3L,4L).subList(0,size),gpus);
+  var runtime=f.sim.state("a800-demo");
+  var simulatedGpus=new ArrayList<Long>();
+  for(var gpu:runtime.path("jobs").path(Long.toString(job)).path("gpuIds"))simulatedGpus.add(gpu.asLong());
+  assertEquals(gpus,simulatedGpus);
+  if(size==3)assertTrue(runtime.path("gpus").path("4").path("owner").isNull());
+ }
+
  @Test void infeasibleHeadDoesNotLetLaterBRequestJumpTheQueue(){
   long first=create(true);requestStop(first);
   long head=enqueueNext(1L<<40,2),later=enqueueNext(1024,2);

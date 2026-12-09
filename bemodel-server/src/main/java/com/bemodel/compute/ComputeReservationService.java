@@ -145,8 +145,12 @@ final class ComputeReservationService {
         var ledger=captured.evidence().getFirst().values();
         if(handoff!=null){
             var spec=ledger.path("activeJob").isObject()?ledger.path("activeJob"):ledger.path("request");
-            if(!"TRAINING".equals(spec.path("type_code").asText())||projected.output().path("gpuCount").asLong()!=2)
-                return waiting(requestId,"HANDOFF_REQUIRES_TWO_CARD_TRAINING",projected.run().id());
+            String groupCode=(String)group.get("group_code");
+            long gpuCount=projected.output().path("gpuCount").asLong();
+            if(!"TRAINING".equals(spec.path("type_code").asText())||!ComputeResourceMath.supportsPreemptionTrainingSize(groupCode,gpuCount)){
+                String reason="A".equals(groupCode)?"HANDOFF_REQUIRES_THREE_OR_FOUR_CARD_TRAINING":"HANDOFF_REQUIRES_TWO_CARD_TRAINING";
+                return waiting(requestId,reason,projected.run().id());
+            }
             for(String code:List.of("R-02","R-03","R-14")){
                 var check=projected.check(code);
                 if(!"PASS".equals(check.result()))return waiting(requestId,check.reasonCode(),projected.run().id());

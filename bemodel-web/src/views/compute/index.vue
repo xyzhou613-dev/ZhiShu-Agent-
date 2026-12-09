@@ -6,7 +6,7 @@
       <div class="toolbar"><el-tag>{{ runtime.simulation ? '模拟环境' : '真实环境' }}</el-tag><span>节点 {{ runtime.nodeKey }}</span><span>{{ runtime.workflowEnabled ? '流程自动推进已开启' : '流程按步骤手动推进' }}</span><el-tag type="info">{{ user.roleText }}</el-tag>
         <template v-if="admin && runtime.simulatorEnabled"><el-button @click="initialize">初始化模拟节点</el-button><el-button @click="collect">采集模拟观测</el-button></template>
       </div>
-      <el-alert :title="runtime.recoveryWorkflowEnabled ? '支持 FLEX 单卡与 B 组两卡训练抢占恢复' : '当前服务支持 FLEX 单卡'" description="预留不是实际持有。恢复责任不随训练结束、失败或取消而消失；有待仲裁队首时保留进度，等待仲裁。" :closable="false" type="info" />
+      <el-alert :title="runtime.recoveryWorkflowEnabled ? '支持 FLEX 单卡、B 组两卡和 A 组三卡／四卡训练抢占恢复' : '当前服务支持 FLEX 单卡'" description="预留不是实际持有。恢复责任不随训练结束、失败或取消而消失；有待仲裁队首时保留进度，等待仲裁。" :closable="false" type="info" />
       <el-card v-if="canWrite && runtime.recoveryWorkflowEnabled"><template #header>部署恢复依据 · 抢占前显式登记</template>
         <el-table :data="deployments" @row-click="row => recovery.deployment = row"><el-table-column prop="name" label="部署" /><el-table-column prop="group_code" label="原卡组" /><el-table-column label="允许抢占"><template #default="{ row }">{{ row.preemptible ? '是' : '否' }}</template></el-table-column><el-table-column prop="actual_revision_id" label="实际持有修订" /><el-table-column prop="current_revision_id" label="当前配置修订" /><el-table-column prop="recovery_spec_id" label="最新需求登记" /></el-table>
         <template v-if="recovery.deployment?.actual_revision_id"><p>为 {{ recovery.deployment.name }} 的实际持有修订 #{{ recovery.deployment.actual_revision_id }} 登记未来执行依据。新登记不会改变已开始流程的恢复版本。</p>
@@ -20,7 +20,7 @@
               <el-form-item label="员工编号"><el-input-number v-model="form.employeeId" :min="1" :precision="0" /></el-form-item>
               <el-form-item label="项目编号"><el-input-number v-model="form.projectId" :min="1" :precision="0" /></el-form-item>
               <el-form-item label="任务类型编号"><el-input-number v-model="form.taskTypeId" :min="1" :precision="0" /></el-form-item>
-              <el-form-item label="卡数"><el-select v-model="form.gpus" style="width:160px"><el-option label="FLEX 单卡" :value="1" /><el-option v-if="runtime.recoveryWorkflowEnabled" label="B 组两卡" :value="2" /></el-select></el-form-item>
+              <el-form-item label="卡数"><el-select v-model="form.gpus" style="width:160px"><el-option label="FLEX 单卡" :value="1" /><template v-if="runtime.recoveryWorkflowEnabled"><el-option label="B 组两卡" :value="2" /><el-option label="A 组三卡" :value="3" /><el-option label="A 组四卡" :value="4" /></template></el-select></el-form-item>
               <el-form-item label="内存 GiB"><el-input-number v-model="form.memory" :min="0" :max="1024" :precision="0" /></el-form-item>
               <el-form-item label="单卡显存 GiB"><el-input-number v-model="form.vram" :min="1" :max="80" :precision="0" /></el-form-item>
               <el-form-item label="镜像"><el-input v-model="form.image" placeholder="请输入镜像引用" /></el-form-item>
@@ -32,11 +32,11 @@
           </el-table>
           <el-pagination :current-page="requestPage" :page-size="20" :total="requestTotal" layout="prev, pager, next" @current-change="changePage" />
           <el-card v-if="selected"><template #header>申请 #{{ selected.request.id }} · {{ label(selected.request.status) }}</template>
-            <el-button v-if="activeRequest" :disabled="missingBRecovery" type="primary" @click="reserve">入队并尝试预留</el-button>
+            <el-button v-if="activeRequest" :disabled="Boolean(missingRecovery)" type="primary" @click="reserve">入队并尝试预留</el-button>
             <el-button v-if="selected.request.status==='SUBMITTED' && !selected.jobs.length" @click="cancelRequest">取消申请</el-button>
-            <el-alert v-if="missingBRecovery" title="模型 B 缺少恢复需求，请在上方点击模型 B 并登记后再试。" type="warning" :closable="false" />
+            <el-alert v-if="missingRecovery" :title="`${missingRecovery.name} 缺少恢复需求，请在上方选择该部署并登记后再试。`" type="warning" :closable="false" />
             <el-alert v-if="waitMessage" :title="waitMessage" type="warning" :closable="false">
-              <el-button v-if="staleEvidence && runtime.simulation && runtime.simulatorEnabled && admin && !missingBRecovery" size="small" @click="retryWithObservation">采集模拟观测并重试</el-button>
+              <el-button v-if="staleEvidence && runtime.simulation && runtime.simulatorEnabled && admin && !missingRecovery" size="small" @click="retryWithObservation">采集模拟观测并重试</el-button>
             </el-alert>
             <h4>作业历史</h4><el-table :data="selected.jobs" empty-text="尚未产生作业"><el-table-column prop="id" label="作业编号" /><el-table-column label="状态"><template #default="{ row }">{{ label(row.status) }}</template></el-table-column><el-table-column prop="endedAt" label="结束时间（UTC）" /><el-table-column label="操作"><template #default="{ row }"><el-button v-if="row.status==='FAILED'" link @click="retryJob(row)">重试失败作业</el-button></template></el-table-column></el-table>
           </el-card>
@@ -83,9 +83,13 @@ const runtime=ref(null),busy=ref(false),error=ref(''),tab=ref(canWrite.value?'re
 const deployments=ref([]),recovery=ref({deployment:null,vram:null,interconnect:'',harness:null,declaration:''})
 const selectedQueueEntry = computed(() => queue.value.find(row => row.requestId === selected.value?.request.id))
 const activeRequest = computed(() => ['SUBMITTED', 'APPROVED'].includes(selected.value?.request.status))
-const missingBRecovery = computed(() => activeRequest.value &&
-  (selectedQueueEntry.value?.targetGroupCode === 'B' || selected.value.request.requestedGpuCount === 2) &&
-  deployments.value.some(row => row.group_code === 'B' && row.actual_revision_id && !row.recovery_spec_id))
+const missingRecovery = computed(() => {
+  if (!activeRequest.value) return null
+  const count = selected.value.request.requestedGpuCount
+  const targetGroup = count === 3 || count === 4 ? 'A' : count === 2 ? 'B' : selectedQueueEntry.value?.targetGroupCode
+  return deployments.value.find(row =>
+    row.group_code === targetGroup && row.preemptible && row.actual_revision_id && !row.recovery_spec_id)
+})
 const staleEvidence = computed(() => activeRequest.value &&
   (waitReason.value || selectedQueueEntry.value?.reasonCode) === 'QUEUE_STALE_EVIDENCE')
 const waitMessage = computed(() => {
@@ -106,7 +110,7 @@ const selectAction=row=>{if(canWrite.value)guarded(async()=>{action.value=(await
 const changePage=p=>{requestPage.value=p;refresh()};const changeFlowPage=p=>{flowPage.value=p;refresh()}
 const submit=()=>guarded(async()=>{const f=form.value;const row=await request.post('/compute/requests',{employeeId:f.employeeId,projectId:f.projectId,taskTypeId:f.taskTypeId,clientRequestKey:clientKey,requestedGpuCount:f.gpus,requestedResourceSpec:{memoryBytes:f.memory*1073741824,vramBytesPerGpu:f.vram*1073741824,gpuInterconnect:'NONE'},launchSpec:{imageRef:f.image.trim()}});clientKey=crypto.randomUUID();selected.value=await request.get(`/compute/requests/${row.id}`);await load();ElMessage.success(`申请 #${row.id} 已提交`)})
 async function tryReserve() {
-  if (missingBRecovery.value) return
+  if (missingRecovery.value) return
   waitReason.value = ''
   const body = { nodeKey: runtime.value.nodeKey, requestId: selected.value.request.id }
   const existing = await request.get('/compute/reservations', { params: { requestId: body.requestId } })
@@ -125,7 +129,7 @@ async function tryReserve() {
 }
 const reserve = () => guarded(tryReserve)
 const retryWithObservation = () => guarded(async () => {
-  if (missingBRecovery.value) return
+  if (missingRecovery.value) return
   await collectObservations()
   await tryReserve()
 })
