@@ -49,6 +49,16 @@ class ComputeKnowledgeHttpTest {
     }
     @AfterAll static void cleanup() throws Exception { if (db != null) db.close(); }
 
+    @Test void mcpIsDisabledByDefaultAndExposesNoTools() {
+        var user = new PlatformUser(); user.setUsername("knowledge-admin"); user.setRole("ADMIN");
+        var headers = new HttpHeaders(); headers.setBearerAuth(jwt.issue(user));
+        var response = http.exchange("/api/compute/mcp", HttpMethod.POST,
+                new HttpEntity<>(Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/list"), headers), JsonNode.class);
+        assertEquals(404, response.getStatusCode().value());
+        assertFalse(response.getBody().toString().contains("compute_groups"));
+        assertEquals(401, http.getForEntity("/api/compute/mcp", JsonNode.class).getStatusCode().value());
+    }
+
     @Test void allRolesReadVersionedDocumentationButCannotWriteOrReadMedicalKnowledge() throws Exception {
         assertEquals(401, http.getForEntity("/api/compute/knowledge", JsonNode.class).getStatusCode().value());
         assertEquals(401, http.getForEntity("/api/compute/knowledge/R-15", JsonNode.class).getStatusCode().value());
