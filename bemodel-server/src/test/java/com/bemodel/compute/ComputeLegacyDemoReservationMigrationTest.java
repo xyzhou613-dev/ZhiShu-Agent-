@@ -1,8 +1,11 @@
 package com.bemodel.compute;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,7 +39,8 @@ class ComputeLegacyDemoReservationMigrationTest {
             jdbc.update("UPDATE gpu_group SET pending_allocation_id=? WHERE group_code='FLEX'", otherAllocation);
 
             var migration = latest(db);
-            assertEquals(1, migration.migrate().migrationsExecuted);
+            assertEquals(3, migration.migrate().migrationsExecuted);
+            assertEquals("20", migration.info().current().getVersion().getVersion());
             assertEquals("CANCELLED", jdbc.queryForObject("SELECT status FROM compute_request WHERE id=1", String.class));
             assertEquals("CANCELLED", jdbc.queryForObject("SELECT status FROM compute_job WHERE id=1", String.class));
             assertEquals("CANCELLED", jdbc.queryForObject("SELECT status FROM compute_queue WHERE request_id=1", String.class));
@@ -55,7 +59,7 @@ class ComputeLegacyDemoReservationMigrationTest {
 
     @Test
     void preservesTheSampleIfItAlreadyBelongsToAWorkflow() throws Exception {
-        try (var db = ComputeMysqlTestDatabase.create("17")) {
+        try (var db = ComputeMysqlTestDatabase.create("19")) {
             var jdbc = db.business();
             long snapshot = ComputeReleaseBridge.insert(jdbc, "INSERT INTO evidence_snapshot(as_of) VALUES(UTC_TIMESTAMP(6))");
             long decision = ComputeReleaseBridge.insert(jdbc, """
@@ -65,6 +69,36 @@ class ComputeLegacyDemoReservationMigrationTest {
             jdbc.update("INSERT INTO workflow_run(request_id,decision_id,group_id,job_id) VALUES(1,?,2,1)", decision);
 
             assertEquals(1, latest(db).migrate().migrationsExecuted);
+            assertEquals("PENDING", jdbc.queryForObject("SELECT status FROM gpu_allocation WHERE id=1", String.class));
+            assertEquals(1L, jdbc.queryForObject("SELECT pending_allocation_id FROM gpu_group WHERE group_code='B'", Long.class));
+        }
+    }
+
+    @Test
+    void preservesTheSampleAndItsRuntimeBinding() throws Exception {
+        try (var db = ComputeMysqlTestDatabase.create("19")) {
+            var jdbc = db.business();
+            var json = new ObjectMapper().findAndRegisterModules();
+            var identities = new ComputeRuntimeIdentityService(new ComputeDatabase.Store(jdbc, null), json);
+            String instanceKey = "a".repeat(64);
+            var report = json.createObjectNode().put("nodeKey", "isolated-runtime-node")
+                    .put("runtime", "DOCKER").put("sourceKind", "SIMULATED").put("source", "V20_TEST")
+                    .put("reportKey", "sample-job").put("observedAt", Instant.now().minusSeconds(1).toString());
+            var gpus = report.putArray("gpus");
+            for (int i = 0; i < 8; i++) gpus.addObject().put("uuid", "GPU-DEMO-" + i).put("index", i);
+            // The sample allocation has no recorded GPU membership. Bind a CPU-only container.
+            report.putArray("instances").addObject().put("key", instanceKey).put("name", "sample-job-container")
+                    .put("state", "RUNNING").put("gpuIdentityComplete", true).putArray("gpuUuids");
+            identities.record(report);
+            long instance = jdbc.queryForObject("SELECT id FROM compute_runtime_instance WHERE instance_key=?", Long.class, instanceKey);
+            long observation = jdbc.queryForObject("SELECT id FROM compute_runtime_observation WHERE instance_id=?", Long.class, instance);
+            identities.bind(instance, json.createObjectNode().put("observationId", observation).put("jobId", 1)
+                    .put("reason", "Isolated test runtime ownership review"));
+            var binding = jdbc.queryForMap("SELECT * FROM compute_runtime_binding WHERE job_id=1");
+
+            assertEquals(1, latest(db).migrate().migrationsExecuted);
+            assertEquals(binding, jdbc.queryForMap("SELECT * FROM compute_runtime_binding WHERE job_id=1"));
+            assertEquals("APPROVED", jdbc.queryForObject("SELECT status FROM compute_request WHERE id=1", String.class));
             assertEquals("PENDING", jdbc.queryForObject("SELECT status FROM gpu_allocation WHERE id=1", String.class));
             assertEquals(1L, jdbc.queryForObject("SELECT pending_allocation_id FROM gpu_group WHERE group_code='B'", Long.class));
         }

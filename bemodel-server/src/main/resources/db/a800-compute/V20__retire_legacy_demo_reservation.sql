@@ -24,7 +24,8 @@ WHERE g.group_code = 'B'
   AND a.activated_at IS NULL AND a.closed_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM compute_reservation_receipt receipt WHERE receipt.allocation_id = a.id)
   AND NOT EXISTS (SELECT 1 FROM workflow_run w WHERE w.request_id = r.id OR w.job_id = j.id)
-  AND NOT EXISTS (SELECT 1 FROM hold_period h WHERE h.allocation_id = a.id);
+  AND NOT EXISTS (SELECT 1 FROM hold_period h WHERE h.allocation_id = a.id)
+  AND NOT EXISTS (SELECT 1 FROM compute_runtime_binding b WHERE b.job_id = j.id);
 
 DELETE active FROM active_job active
 JOIN compute_job j ON j.id = active.job_id AND j.request_id = active.request_id

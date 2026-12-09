@@ -34,7 +34,7 @@ POST 的 `data` 字段：
 
 回执包含 `id`、`requestId`、`jobId`、`allocationId`、`groupId`、`nodeId`、`allocationStatus`、`ruleSetId`、`snapshotId`、`projectionRunId`、`admissionDecisionId`、`submissionDecisionId`、`restoreRevisionId`、UTC 时间 `asOf` 和 `actor`。其中 allocationStatus 查询当前分配状态，其余字段用于解释当时预留。没有暂停部署时 restoreRevisionId 为空。
 
-重复提交同一申请时，当前作业已有分配就返回原分配及原回执，不创建第二份。已取消或释放的历史分配返回 HISTORICAL_RESERVATION，不重新激活。V18 升级会将尚未执行且无正式回执的旧样例 #1 标为已取消，并清除它在 B 组的预留指针。
+重复提交同一申请时，当前作业已有分配就返回原分配及原回执，不创建第二份。已取消或释放的历史分配返回 HISTORICAL_RESERVATION，不重新激活。V20 升级会将尚未执行且无正式回执或容器归属记录的旧样例 #1 标为已取消，并清除它在 B 组的预留指针。
 
 | 等待原因 | 含义 |
 |---|---|

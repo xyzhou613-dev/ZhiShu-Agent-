@@ -1,6 +1,6 @@
 # A800 算力版任务清单与人工验收
 
-基线为 BeModel `ebbc758`，本地开发分支为 `feat/a800-compute`。第一轮按数据库设计 v0.2 交付迁移、样例、现有建模页面和卡组只读查询。M-01 通过元数据库 V4/V5 补齐对象、属性和关系，M-02 通过 V6 补齐规则及确定性检查绑定。当前源码平台元数据库到 V9，业务库到 V18（52 张业务表）：V5 增加规则运行记录，V6/V7 增加证据快照保护和运行证据关联，V8 保存目标组选择，V9 保存容量投影，V10 扩展队列，V11 保存事务预留回执并补充正式决策审计，V12 扩展动作幂等、结果核对及事件审计，V13 增加持久化模拟节点、场景和原操作账本，V14 扩展 FLEX 单卡持久流程，V15 增加 B 组不可变恢复依据及恢复容量保护，V16 增加唯一的接续流程关联，V17 增加算力数据治理问题与流程告警，V18 增加运行实例报告、身份、观测和核实归属历史。
+基线为 BeModel `ebbc758`，本地开发分支为 `feat/a800-compute`。第一轮按数据库设计 v0.2 交付迁移、样例、现有建模页面和卡组只读查询。M-01 通过元数据库 V4/V5 补齐对象、属性和关系，M-02 通过 V6 补齐规则及确定性检查绑定。当前源码平台元数据库到 V9，业务库到 V20（52 张业务表）：V5 增加规则运行记录，V6/V7 增加证据快照保护和运行证据关联，V8 保存目标组选择，V9 保存容量投影，V10 扩展队列，V11 保存事务预留回执并补充正式决策审计，V12 扩展动作幂等、结果核对及事件审计，V13 增加持久化模拟节点、场景和原操作账本，V14 扩展 FLEX 单卡持久流程，V15 增加 B 组不可变恢复依据及恢复容量保护，V16 增加唯一的接续流程关联，V17 增加算力数据治理问题与流程告警，V18 增加运行实例报告、身份、观测和核实归属历史，V19 接收节点观测，V20 清理未启动的旧样例预留。
 
 ## 任务清单
 
@@ -97,7 +97,7 @@ $env:APP_SECRET_KEY = '<数据源凭证加密密钥>'
 
 ## 人工验收
 
-1. 检查 MySQL 中 `bemodel_compute_platform` 和 `a800_compute` 的 Flyway 历史。空测试实例应只创建这两个应用库。算力元数据库迁移到 V9，业务库迁移到 V18，应有 52 张业务表（不含 Flyway 历史表）。N-02 的两张表为 `rule_evaluation_run` 和 `rule_evaluation_check`；N-03 复用证据表并新增 `rule_evaluation_check_evidence`；N-04 新增目标选择表；N-05 新增 `capacity_projection_run`、`capacity_projection_check` 和 `capacity_projection_evidence`；N-06 扩展原队列；N-07 新增 `compute_reservation_receipt`；N-12 扩展原动作表并复用资源事件表；N-13 新增三张模拟器内部表；V15/V16 补齐 B 组恢复和接力，V17 新增治理问题和流程告警两表，V18 新增运行实例报告、身份、观测和归属四表。
+1. 检查 MySQL 中 `bemodel_compute_platform` 和 `a800_compute` 的 Flyway 历史。空测试实例应只创建这两个应用库。算力元数据库迁移到 V9，业务库迁移到 V20，应有 52 张业务表（不含 Flyway 历史表）。N-02 的两张表为 `rule_evaluation_run` 和 `rule_evaluation_check`；N-03 复用证据表并新增 `rule_evaluation_check_evidence`；N-04 新增目标选择表；N-05 新增 `capacity_projection_run`、`capacity_projection_check` 和 `capacity_projection_evidence`；N-06 扩展原队列；N-07 新增 `compute_reservation_receipt`；N-12 扩展原动作表并复用资源事件表；N-13 新增三张模拟器内部表；V15/V16 补齐 B 组恢复和接力，V17 新增治理问题和流程告警两表，V18 新增运行实例报告、身份、观测和归属四表，V19 接收节点观测，V20 清理未启动的旧样例预留。
 2. 本体管理应出现「算力管理」域，含 18 类概念。参照 `docs/A800-compute-ontology-checklist.md` 核对 138 项属性和 30 条标准关系；含用户自建关系的库允许多于 30 条。打开数据源与映射页面，确认 `A800_COMPUTE` 可见，`COMPUTE_GPU_DEVICE.UUID` 对应 `gpu_device.gpu_uuid`。
 3. 调用已登录的查询。固定样例观测时间为 `2026-11-06T10:00:00Z`，有效 30 秒。接口以当前账本为准，`evidenceAsOf` 只控制读取和校验哪一时点的观测。
 
@@ -113,7 +113,7 @@ $overview.data.groups | ConvertTo-Json -Depth 10
 | 验收项 | 预期 |
 |---|---|
 | 节点卡组 | A、B、C、FLEX 四组共八张卡 |
-| B 组 | 模型 B 是实际持有者。V18 升级后，旧样例申请 #1 已取消，B 组没有它的待生效预留。没有其他预留时显示 `GROUP_HELD`。 |
+| B 组 | 模型 B 是实际持有者。V20 升级后，无执行或容器归属记录的旧样例申请 #1 已取消，B 组没有它的待生效预留。没有其他预留时显示 `GROUP_HELD`。 |
 | FLEX 组 | 有效样例观测下 `directlyAllocatable=true` |
 | 证据过期 | 将时间改为 `2026-11-06T10:00:31Z`，FLEX 组不可直接分配，原因包含 `GPU_EVIDENCE_UNAVAILABLE` |
 | 重启 | Flyway 不重复插入样例，已创建的管理员继续有效 |

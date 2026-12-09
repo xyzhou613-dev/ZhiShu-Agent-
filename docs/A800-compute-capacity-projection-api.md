@@ -74,7 +74,7 @@ Invoke-RestMethod -Uri "$url/$id" -Headers $headers
 Invoke-RestMethod -Uri "${url}?requestId=1&pageNum=1&pageSize=20" -Headers $headers
 ```
 
-这个数值示例使用 V18 退役旧预留之前的教学数据。拟暂停模型 B 时，继续部署基线为 A+C 的 40 GiB，已有训练预留 32 GiB 单独计入，投影为 72 GiB（77309411328 字节）。节点可用内存为 120 GiB，模型 B 的实际持有仍未结束。使用 V18 或更新版本时，请改用新申请的编号和实际规格。
+这个数值示例使用 V20 退役旧预留之前的教学数据。拟暂停模型 B 时，继续部署基线为 A+C 的 40 GiB，已有训练预留 32 GiB 单独计入，投影为 72 GiB（77309411328 字节）。节点可用内存为 120 GiB，模型 B 的实际持有仍未结束。使用 V20 或更新版本时，请改用新申请的编号和实际规格。
 
 ```powershell
 $body = @{ nodeKey = 'a800-demo'; requestId = 1; mode = 'RESTORE'; restoreRevisionId = 2 } | ConvertTo-Json
