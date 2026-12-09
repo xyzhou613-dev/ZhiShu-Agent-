@@ -15,6 +15,7 @@
         <el-menu-item v-if="computeMode" index="/compute"><el-icon><Platform /></el-icon><span>算力工作台</span></el-menu-item>
         <template v-if="computeMode && canManageCompute">
           <el-menu-item index="/compute/governance">算力数据治理</el-menu-item>
+          <el-menu-item index="/compute/runtime-identities">容器归属与历史</el-menu-item>
           <el-menu-item index="/compute/trace">申请追溯</el-menu-item>
           <el-menu-item index="/compute/alerts">流程告警</el-menu-item>
         </template>

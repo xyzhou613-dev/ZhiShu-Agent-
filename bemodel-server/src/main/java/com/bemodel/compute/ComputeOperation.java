@@ -17,6 +17,8 @@ import java.util.Set;
  */
 enum ComputeOperation {
     RESOURCE_QUERY("资源与卡组查询", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
+    RUNTIME_IDENTITY_QUERY("查询容器归属与历史", Kind.READ, "ADMIN", "EDITOR"),
+    RUNTIME_IDENTITY_WRITE("登记容器观测与核实归属", Kind.WRITE, "ADMIN"),
     CAPACITY_PREVIEW("容量预览", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
 
     REQUEST_SUBMIT("提交算力申请", Kind.WRITE, "ADMIN", "EDITOR"),
