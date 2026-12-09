@@ -123,6 +123,21 @@ class ComputeMysqlSmokeTest {
         assertEquals(0,empty.path("code").asInt(-1));
         assertTrue(empty.path("data").isEmpty());
         assertEquals(0,databases.business().queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));
+        retainModelingBrowserWhenRequested();
+    }
+
+    private void retainModelingBrowserWhenRequested() {
+        if (!"true".equals(System.getenv("COMPUTE_MODELING_BROWSER_DEMO"))) return;
+        var ready = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "modeling-browser-ready.txt");
+        var done = ready.resolveSibling("modeling-browser-done.txt");
+        try {
+            java.nio.file.Files.deleteIfExists(done);
+            java.nio.file.Files.writeString(ready, http.getRootUri());
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(20);
+            while (!java.nio.file.Files.exists(done) && System.nanoTime() < deadline) Thread.sleep(500);
+            assertTrue(java.nio.file.Files.exists(done), "M-01～M-07 浏览器验收未完成");
+        } catch (Exception e) { throw new IllegalStateException("建模页面验收服务失败", e); }
+        finally { try { java.nio.file.Files.deleteIfExists(ready); } catch (java.io.IOException ignored) {} }
     }
 
     @Test
