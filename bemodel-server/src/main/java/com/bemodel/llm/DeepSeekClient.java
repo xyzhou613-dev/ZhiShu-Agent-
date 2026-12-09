@@ -175,10 +175,15 @@ public class DeepSeekClient {
                     content == null ? "响应缺 content 字段" : null);
             return content == null ? new Attempt(null, "响应缺 content 字段") : new Attempt(content, null);
         } catch (Exception e) {
-            log.warn("DeepSeek 调用失败（换路或走降级）: endpoint={} {}", ep.name(), e.getMessage());
+            // 算力分类无需第三方错误正文；正文可能回显凭据或用户问题，不能写入日志/审计。
+            String failure = "COMPUTE_INTENT".equals(callType)
+                    ? (e instanceof org.springframework.web.client.RestClientResponseException response
+                        ? "COMPUTE_INTENT HTTP " + response.getStatusCode().value() : "COMPUTE_INTENT " + e.getClass().getSimpleName())
+                    : e.getMessage();
+            log.warn("DeepSeek 调用失败（换路或走降级）: endpoint={} {}", ep.name(), failure);
             llmLogService.log(callType, ep.model(), ep.name(), digest,
-                    System.currentTimeMillis() - start, false, e.getMessage());
-            return new Attempt(null, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                    System.currentTimeMillis() - start, false, failure);
+            return new Attempt(null, failure == null ? e.getClass().getSimpleName() : failure);
         }
     }
 

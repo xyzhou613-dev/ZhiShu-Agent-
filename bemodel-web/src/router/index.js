@@ -16,6 +16,8 @@ const routes = [
     children: [
       { path: 'compute/overview', component: () => import('../views/compute/Overview.vue'), meta: { title: '算力资源总览' } },
       { path: 'compute/assistant', component: () => import('../views/compute/Assistant.vue'), meta: { title: '算力助手' } },
+      { path: 'compute/knowledge', component: () => import('../views/compute/Knowledge.vue'), meta: { title: '算力知识' } },
+      { path: 'compute/runtime-identities', component: () => import('../views/compute/RuntimeIdentities.vue'), meta: { title: '容器归属与历史' } },
       { path: 'compute/governance', component: () => import('../views/compute/Governance.vue'), meta: { title: '算力数据治理' } },
       { path: 'compute/trace', component: () => import('../views/compute/Trace.vue'), meta: { title: '算力申请追溯' } },
       { path: 'compute/alerts', component: () => import('../views/compute/Alerts.vue'), meta: { title: '算力流程告警' } },
@@ -153,7 +155,7 @@ router.beforeEach(async (to) => {
   if (to.path === '/') return runtime.computeMode ? '/compute/overview' : '/architecture'
   const isolated = ['/flow', '/clinical', '/cs', '/value', '/lab', '/knowledge', '/ask', '/trace', '/link', '/drift', '/evolve', '/simulation']
   if (runtime.computeMode && isolated.includes(to.path)) return '/compute/overview'
-  if (['/compute/governance', '/compute/trace', '/compute/alerts'].includes(to.path) && !['ADMIN', 'EDITOR'].includes(userStore.user?.role)) return '/compute/overview'
+  if (['/compute/governance', '/compute/trace', '/compute/alerts', '/compute/runtime-identities'].includes(to.path) && !['ADMIN', 'EDITOR'].includes(userStore.user?.role)) return '/compute/overview'
   return true
 })
 

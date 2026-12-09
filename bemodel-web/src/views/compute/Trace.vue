@@ -20,6 +20,7 @@ import request from '../../api/request'
 const route=useRoute(),id=ref(Number(route.query.requestId)||undefined),data=ref(null),busy=ref(false),error=ref('')
 const sections=[
  {key:'jobs',title:'作业历史',columns:['id','status','effective_gpu_count','started_at','ended_at']},
+ {key:'runtimeBindings',title:'容器实例与重建归属历史',columns:['id','instance_id','instance_key','node_key','source_kind','job_id','project_id','replaces_binding_id','bound_at','ended_at']},
  {key:'decisions',title:'正式决策及版本',columns:['id','kind','outcome','reason_code','as_of','rule_set_id','snapshot_id','supersedes_decision_id','current']},
  {key:'checks',title:'逐条规则结果',columns:['id','decision_id','rule_code','version','rule_version_id','definition_version','evaluator_version','result','reason_code']},
  {key:'evidenceLinks',title:'规则与证据关联',columns:['rule_check_id','evidence_id']},

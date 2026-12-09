@@ -32,8 +32,8 @@
 | `ALERTS` | 告警、未读、异常 | 告警列表与未读数 | 动作回执查询 |
 | `GOVERNANCE` | 治理、数据质量、问题 | 治理问题列表 | 证据查询 |
 | `TRACE` | 追溯、证据链、决策、快照 | 申请 11 段证据链 | 申请查询（VIEWER 不可） |
-| `STOP_WORKFLOW` | 停止、中止、停掉 | 仅生成待确认动作 | 助手写权限 |
-| `CANCEL_REQUEST` | 取消 + 编号 | 仅生成待确认动作 | 助手写权限 |
+| `STOP_WORKFLOW` | 停止、中止、停掉 + 流程编号 | 仅生成待确认动作 | 助手写权限 |
+| `CANCEL_REQUEST` | 取消 + 申请编号 | 仅生成待确认动作 | 助手写权限 |
 
 编号只从问题里提取，缺失时返回“请提供编号”，不猜测、不默认最近一单。助手调用每个工具前按 M-16 权限目录检查角色；无权时返回 `DENIED` 说明，不返回任何业务字段。写动作在 `ask` 阶段只返回 `needsConfirmation=true`，真正执行必须再调用 `actions` 并显式确认。
 
@@ -62,9 +62,12 @@
 ## 大模型只做分类
 
 - 仅在确定性规则未命中且配置了 Key 时调用一次，调用类型 `COMPUTE_INTENT`，默认 8 秒超时（`deepseek.call-timeouts.COMPUTE_INTENT`）。
-- 系统提示要求只输出 `{"intent":"...","id":数字或null}`，意图必须落在上表枚举内；编号必须是正整数，缺失或越界即判定失败。
+- 系统提示要求只输出 `{"intent":"...","id":数字或null}`；拒绝额外字段、尾随内容、非整数、非正数与 long 越界。带编号的只读意图还须与用户问题中唯一、完整的十进制编号一致，不能截断或编造编号。
+- 编号缺失、主体不明确或编号非法时直接澄清，不再交给模型猜测。`GPU` 大小写均可识别；“停止作业 2”不会被当成“停止流程 2”，“取消流程 3”不会被当成“取消申请 3”。模型补充分组等只读意图，不能产生写动作。
 - 模型输出不进入答案正文，不生成业务事实；解析失败、超时、无 Key 都回到确定性澄清话术。
 - 医疗提示词和医疗路由不参与：算力模式已隔离 `/api/cs`、`/api/knowledge`、`/api/llm/log` 等入口，助手使用独立提示词。
+- 算力配置模板通过 `DEEPSEEK_API_KEY`、可选 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL` 配置提供方。当前实测模型为 `deepseek-flash`，分类输出上限 256 token。Key 仅配置于进程环境或本机忽略文件，不能写入版本库；普通 Surefire 回归继续强制空 Key，不访问真实模型。
+- 复用 `bm_llm_log` 记录 `COMPUTE_INTENT`、模型、提供方、版本、耗时与传输成败。传输成功不等于分类通过白名单校验；最终路由以回答的 `llm` 为准。算力分类失败只保存 HTTP 状态或异常类型，不保存提供方可能回显凭据的错误正文。助手的追溯事实排除人员身份字段。
 
 ## 写动作边界
 
@@ -92,6 +95,7 @@ Invoke-RestMethod -Uri "$baseUrl/api/compute/assistant/actions" -Method Post -He
 
 ## 验证
 
-- `ComputeAssistantRouterTest` 4 项：只读意图、写动作优先于只读意图、缺编号要求补充、无关问题回退示例。
+- `ComputeAssistantRouterTest` 6 项：只读意图、写动作、缺编号澄清、无关问题、完整正整数与越界、写操作主体隔离。
+- `ComputeAssistantModelHttpTest` 通过本机 HTTP 模型端点验证网关、固定提示与参数、合法分类、编造/溢出编号、越权、非白名单/额外字段/非 JSON、503、超时、审计脱敏和业务账本不变。显式 `COMPUTE_ASSISTANT_MODEL_DEMO=true` 与 `COMPUTE_ASSISTANT_MODEL_CONFIG` 可从本机忽略文件加载真实模型，并用 ready/done 文件保留隔离后端验收；默认不读取真实 Key、不等待页面操作。
 - `ComputeBWorkflowHttpTest` 增加真实 HTTP 用例：卡组、流程、追溯提问返回对应意图与编号；无关问题返回澄清；停止请求在未确认时返回 500 且不改状态，确认后执行；VIEWER 查申请返回 `DENIED`，写动作 403；匿名 401；所有回答 `authorizesExecution=false`。
 - 前端 `vite build` 通过。模型未配置 Key 时只走规则路由，不影响页面与接口。

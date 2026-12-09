@@ -32,6 +32,7 @@ final class ComputeTraceService {
             result.put("allocations", j.queryForList("SELECT a.id,a.job_id,a.group_id,a.status,a.reserved_at,a.activated_at,a.closed_at,a.close_reason FROM gpu_allocation a JOIN compute_job b ON b.id=a.job_id WHERE b.request_id=? ORDER BY a.id", id));
             result.put("holds", j.queryForList("SELECT DISTINCT h.id,h.group_id,h.allocation_id,h.deployment_id,h.deployment_revision_id,h.started_at,h.ended_at FROM hold_period h LEFT JOIN gpu_allocation a ON a.id=h.allocation_id LEFT JOIN compute_job b ON b.id=a.job_id WHERE b.request_id=? OR h.id IN (SELECT original_hold_id FROM workflow_run WHERE request_id=?) OR h.deployment_revision_id IN (SELECT restore_revision_id FROM workflow_run WHERE request_id=?) ORDER BY h.id", id, id, id));
             result.put("authorizesExecution", false);
+            result.put("runtimeBindings", j.queryForList("SELECT b.id,b.instance_id,b.observation_id,b.job_id,b.project_id,b.replaces_binding_id,b.bound_at,b.ended_at,i.node_key,i.runtime_kind,i.instance_key,i.source_kind FROM compute_runtime_binding b JOIN compute_runtime_instance i ON i.id=b.instance_id JOIN compute_job job ON job.id=b.job_id WHERE job.request_id=? ORDER BY b.id", id));
             result.put("ledgerReplay", false);
             return result;
         });

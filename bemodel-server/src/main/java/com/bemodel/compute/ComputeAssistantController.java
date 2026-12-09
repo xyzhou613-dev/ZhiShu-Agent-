@@ -30,8 +30,10 @@ final class ComputeAssistantController {
     @ComputeAccess(ComputeOperation.ASSISTANT_ACTION)
     Result<?> action(@RequestBody JsonNode body) {
         String intent = body.path("intent").asText("").trim().toUpperCase(Locale.ROOT);
-        long id = body.path("id").asLong(0);
-        boolean confirm = body.path("confirm").asBoolean(false);
+        JsonNode identifier = body.path("id");
+        if (!identifier.isIntegralNumber() || !identifier.canConvertToLong()) throw new BizException("编号必须是有效正整数");
+        long id = identifier.asLong();
+        boolean confirm = body.path("confirm").isBoolean() && body.path("confirm").asBoolean();
         if (id < 1) throw new BizException("请提供有效的流程或申请编号");
         return Result.ok(assistant.action(intent, id, confirm));
     }

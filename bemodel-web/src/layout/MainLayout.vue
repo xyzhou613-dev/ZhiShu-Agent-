@@ -11,9 +11,11 @@
       <el-menu :default-active="activeMenu" router class="bm-menu">
         <el-menu-item v-if="computeMode" index="/compute/overview"><el-icon><Platform /></el-icon><span>资源总览</span></el-menu-item>
         <el-menu-item v-if="computeMode" index="/compute/assistant"><el-icon><ChatDotRound /></el-icon><span>算力助手</span></el-menu-item>
+        <el-menu-item v-if="computeMode" index="/compute/knowledge"><el-icon><Document /></el-icon><span>算力知识</span></el-menu-item>
         <el-menu-item v-if="computeMode" index="/compute"><el-icon><Platform /></el-icon><span>算力工作台</span></el-menu-item>
         <template v-if="computeMode && canManageCompute">
           <el-menu-item index="/compute/governance">算力数据治理</el-menu-item>
+          <el-menu-item index="/compute/runtime-identities">容器归属与历史</el-menu-item>
           <el-menu-item index="/compute/trace">申请追溯</el-menu-item>
           <el-menu-item index="/compute/alerts">流程告警</el-menu-item>
         </template>
@@ -219,7 +221,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Platform, Collection, Connection, Notebook, ChatDotRound, Share, Tickets, FirstAidKit, Stamp, Service, DataAnalysis, Opportunity, Reading, Aim, ArrowDown, Bell } from '@element-plus/icons-vue'
+import { Platform, Collection, Connection, Notebook, ChatDotRound, Share, Tickets, FirstAidKit, Stamp, Service, DataAnalysis, Opportunity, Reading, Aim, ArrowDown, Bell, Document } from '@element-plus/icons-vue'
 import { useUserStore } from '../store/user'
 import { useRuntimeStore } from '../store/runtime'
 import { version as appVersion } from '../../package.json'

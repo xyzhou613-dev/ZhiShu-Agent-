@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
  */
 final class ComputeAssistantRouter {
 
-    record Parsed(String intent, Long id, String clarify) {
+    record Parsed(String intent, Long id, String clarify, boolean modelEligible) {
+        Parsed(String intent, Long id, String clarify) { this(intent, id, clarify, false); }
         boolean needsId() {
             return "REQUEST".equals(intent) || "TRACE".equals(intent) || "WORKFLOW".equals(intent)
                     || "JOB".equals(intent) || "STOP_WORKFLOW".equals(intent) || "CANCEL_REQUEST".equals(intent);
@@ -21,7 +22,7 @@ final class ComputeAssistantRouter {
     }
 
     static final String UNKNOWN = "UNKNOWN";
-    private static final Pattern NUMBER = Pattern.compile("#?\\s*(\\d{1,9})");
+    private static final Pattern NUMBER = Pattern.compile("#?\\s*([+\\-−]?\\s*(?:\\d+(?:[.,]\\d+)*|\\.\\d+)(?:[eE][+-]?\\d+)?)");
 
     private ComputeAssistantRouter() {
     }
@@ -29,6 +30,11 @@ final class ComputeAssistantRouter {
     static Parsed parse(String question) {
         String q = question == null ? "" : question.trim();
         if (q.isEmpty()) return clarify("请先描述要查询的内容，例如“卡组状态”“申请 3 的状态”“流程 2 的进度”。");
+
+        if (Pattern.compile("(?i)(?<![a-z0-9])R-\\d{2}(?!\\d)").matcher(q).find()
+                || has(q, "知识库", "知识目录", "规则说明", "恢复手册", "恢复流程", "如何恢复", "故障处理", "人工接管")) {
+            return new Parsed("KNOWLEDGE", null, null);
+        }
 
         Parsed action = parseAction(q);
         if (action != null) return action;
@@ -53,21 +59,21 @@ final class ComputeAssistantRouter {
         if (has(q, "队列", "排队", "队首", "等待调度")) return new Parsed("QUEUE", null, null);
         if (has(q, "告警", "预警", "异常", "未读")) return new Parsed("ALERTS", null, null);
         if (has(q, "治理", "数据质量", "质量问题", "不合格", "问题")) return new Parsed("GOVERNANCE", null, null);
-        if (has(q, "卡组", "资源", "空闲", "占用", "显卡", "卡", "gpu")) return new Parsed("GROUPS", null, null);
+        if (has(lower, "卡组", "资源", "空闲", "占用", "显卡", "卡", "gpu")) return new Parsed("GROUPS", null, null);
         if (lower.isBlank()) return clarify("请先描述要查询的内容。");
-        return clarify("暂未识别这个问题。可以问：卡组状态、申请 N 的状态、作业 N 的状态、流程 N 的进度、队列、告警、治理问题、追溯申请 N。");
+        return new Parsed(UNKNOWN, null, "暂未识别这个问题。可以问：卡组状态、申请 N 的状态、作业 N 的状态、流程 N 的进度、队列、告警、治理问题、追溯申请 N。", true);
     }
 
     /** 写动作必须先匹配，避免“停止流程 2”被流程查询吃掉。 */
     private static Parsed parseAction(String q) {
         if (has(q, "停止", "中止", "停掉", "结束流程")) {
-            Long id = numberAfter(q, "流程", "作业", "停止", "中止", "编号");
-            id = id == null ? firstNumber(q) : id;
+            if (!q.contains("流程")) return clarify("请明确要停止的流程编号；作业编号不能作为流程编号，例如“停止流程 2”。");
+            Long id = numberAfter(q, "流程");
             return id == null ? clarify("请提供要停止的流程编号，例如“停止流程 2”。") : new Parsed("STOP_WORKFLOW", id, null);
         }
         if (has(q, "取消")) {
-            Long id = numberAfter(q, "申请", "流程", "取消", "编号");
-            id = id == null ? firstNumber(q) : id;
+            if (!has(q, "申请", "工单", "单子")) return clarify("请明确要取消的申请编号，例如“取消申请 3”。");
+            Long id = numberAfter(q, "申请", "工单", "单子");
             return id == null ? clarify("请提供要取消的申请编号，例如“取消申请 3”。") : new Parsed("CANCEL_REQUEST", id, null);
         }
         return null;
@@ -85,15 +91,23 @@ final class ComputeAssistantRouter {
             if (at < 0) continue;
             Matcher matcher = NUMBER.matcher(text);
             if (matcher.find(at + keyword.length()) && matcher.start() - (at + keyword.length()) <= 3) {
-                return Long.parseLong(matcher.group(1));
+                return validNumber(matcher.group(1));
             }
         }
         return null;
     }
 
-    private static Long firstNumber(String text) {
+    static boolean containsExactId(String text, long id) {
         Matcher matcher = NUMBER.matcher(text);
-        return matcher.find() ? Long.parseLong(matcher.group(1)) : null;
+        int count = 0;
+        boolean match = false;
+        while (matcher.find()) { count++; match = Long.valueOf(id).equals(validNumber(matcher.group(1))); }
+        return count == 1 && match;
+    }
+
+    private static Long validNumber(String value) {
+        if (!value.matches("[1-9][0-9]{0,18}")) return null;
+        try { return Long.parseLong(value); } catch (NumberFormatException overflow) { return null; }
     }
 
     private static Parsed clarify(String question) {

@@ -51,4 +51,25 @@ class ComputeAssistantRouterTest {
         assertTrue(parsed.clarify().contains("卡组状态"), parsed.clarify());
         assertTrue(parsed.clarify().contains("追溯申请"), parsed.clarify());
     }
+
+    @Test void identifiersAreCompletePositiveLongsAndGpuIsCaseInsensitive() {
+        assertEquals("GROUPS", ComputeAssistantRouter.parse("GPU状态").intent());
+        assertEquals(Long.MAX_VALUE, ComputeAssistantRouter.parse("申请 " + Long.MAX_VALUE).id());
+        for (String id : new String[]{"0", "-2", "−2", "+2", "1.5", ".5", "1,000", "1e10", "1E+10", "999999999999999999999999", "9223372036854775808"}) {
+            var parsed = ComputeAssistantRouter.parse("申请 " + id + " 的状态");
+            assertEquals("UNKNOWN", parsed.intent(), id);
+            assertFalse(parsed.modelEligible(), id);
+        }
+        assertTrue(ComputeAssistantRouter.containsExactId("请查第12号提交单",12));
+        for (String text : new String[]{"第112号", "第-12号", "第12.5号", "12和13", "第999999999999999999999999号"})
+            assertFalse(ComputeAssistantRouter.containsExactId(text,12),text);
+    }
+
+    @Test void writesRequireTheCorrectSubjectAndCannotBeReinterpretedByModel() {
+        for (String text : new String[]{"停止作业2", "停止2", "取消流程3", "取消3", "停止流程-2"}) {
+            var parsed=ComputeAssistantRouter.parse(text);
+            assertEquals("UNKNOWN",parsed.intent(),text);
+            assertFalse(parsed.modelEligible(),text);
+        }
+    }
 }

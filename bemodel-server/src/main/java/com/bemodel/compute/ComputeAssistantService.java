@@ -35,11 +35,12 @@ final class ComputeAssistantService {
     private final ComputeDatabase.Store store;
     private final DeepSeekClient llm;
     private final ObjectMapper json;
+    private final ComputeKnowledgeService knowledge;
 
     ComputeAssistantService(ComputeGroupQuery groups, ComputeRequestService requests, ComputeWorkflowService workflows,
                             ComputeQueueService queue, ComputeAlertService alerts, ComputeGovernanceService governance,
                             ComputeTraceService traces, ComputeRuntimeSettings settings, ComputeDatabase.Store store,
-                            DeepSeekClient llm, ObjectMapper json) {
+                            DeepSeekClient llm, ObjectMapper json, ComputeKnowledgeService knowledge) {
         this.groups = groups;
         this.requests = requests;
         this.workflows = workflows;
@@ -51,6 +52,7 @@ final class ComputeAssistantService {
         this.store = store;
         this.llm = llm;
         this.json = json;
+        this.knowledge = knowledge;
     }
 
     private record Answer(String intent, Long id, String text, Object facts, List<Map<String, Object>> citations,
@@ -61,7 +63,7 @@ final class ComputeAssistantService {
         String text = question == null ? "" : question.trim();
         var parsed = ComputeAssistantRouter.parse(text);
         String mode = "RULE";
-        if (ComputeAssistantRouter.UNKNOWN.equals(parsed.intent())) {
+        if (parsed.modelEligible()) {
             if (llm.enabled()) {
                 var byModel = classify(text);
                 if (byModel != null) {
@@ -76,7 +78,7 @@ final class ComputeAssistantService {
         }
         Answer answer = parsed.clarify() != null
                 ? new Answer(ComputeAssistantRouter.UNKNOWN, null, parsed.clarify(), Map.of("allowed", true), List.of(), false)
-                : dispatch(parsed);
+                : "KNOWLEDGE".equals(parsed.intent()) ? knowledgeAnswer(text) : dispatch(parsed);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("question", text);
         result.put("intent", answer.intent());
@@ -108,6 +110,23 @@ final class ComputeAssistantService {
             default -> new Answer(ComputeAssistantRouter.UNKNOWN, null, "暂未识别该问题，请换一种说法。",
                     Map.of("allowed", true), List.of(), false);
         };
+    }
+
+    private Answer knowledgeAnswer(String question) {
+        if (!allowed(ComputeOperation.KNOWLEDGE_QUERY)) return denied(ComputeOperation.KNOWLEDGE_QUERY);
+        String query = question.length() > 200 ? question.substring(0, 200) : question;
+        if (question.contains("规则说明") && !question.matches("(?is).*R-\\d{2}.*")) query = "";
+        var result = knowledge.search(query, question.contains("规则说明") ? "RULE" : "");
+        var articles = result.articles().stream().limit(4).toList();
+        String text = articles.isEmpty() ? "未找到匹配的算力知识。可到算力知识页查看规则说明、恢复手册和故障处理。"
+                : articles.stream().map(a -> a.title() + "（文档 " + a.documentVersion() + "，适用 " + a.policyVersion() + "）："
+                    + a.sections().stream().map(s -> s.title() + "：" + s.text()).collect(java.util.stream.Collectors.joining("\n")))
+                    .collect(java.util.stream.Collectors.joining("\n\n"));
+        text += "\n说明文档不代表当前生效规则或实时状态；执行依据以正式决策、固定快照和账本为准。";
+        var citations = articles.stream().map(a -> Map.<String, Object>of("kind", "KNOWLEDGE", "id", a.id(),
+                "documentVersion", a.documentVersion(), "policyVersion", a.policyVersion(), "sources", a.sources())).toList();
+        return new Answer("KNOWLEDGE", null, text, Map.of("version", result.version(), "articles", articles,
+                "total", result.articles().size(), "applicability", result.applicability()), citations, false);
     }
 
     private Answer groupStatus() {
@@ -293,7 +312,9 @@ final class ComputeAssistantService {
                 + " 条，流程 " + size(trace, "workflows") + " 条，动作 " + size(trace, "actions")
                 + " 条，事件 " + size(trace, "events") + " 条。快照是决策当时的封存数据，当前账本不等于历史回放。";
         Map<String, Object> facts = new LinkedHashMap<>();
-        facts.put("request", request);
+        var requestFacts = new LinkedHashMap<String,Object>();
+        for (String key : List.of("id", "project_id", "task_type_id", "requested_gpu_count", "status", "submitted_at")) requestFacts.put(key, request.get(key));
+        facts.put("request", requestFacts);
         facts.put("counts", Map.of("decisions", decisions.size(), "checks", size(trace, "checks"),
                 "evidenceLinks", size(trace, "evidenceLinks"), "snapshots", size(trace, "snapshots"),
                 "evidence", size(trace, "evidence"), "workflows", size(trace, "workflows"),
@@ -365,12 +386,17 @@ final class ComputeAssistantService {
             if (body.startsWith("```")) {
                 body = body.replaceFirst("^```[a-zA-Z]*\\s*", "").replaceFirst("\\s*```$", "");
             }
-            JsonNode node = json.readTree(body);
+            JsonNode node = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
             String intent = node.path("intent").asText("").trim().toUpperCase(Locale.ROOT);
             if (!INTENTS.contains(intent) || ComputeAssistantRouter.UNKNOWN.equals(intent)) return null;
-            Long id = node.path("id").isIntegralNumber() ? node.path("id").asLong() : null;
+            if (!node.isObject() || node.size() != 2 || !node.has("intent") || !node.has("id") || !node.path("intent").isTextual()) return null;
+            JsonNode number = node.path("id");
+            Long id = number.isIntegralNumber() && number.canConvertToLong() ? number.asLong() : null;
             var parsed = new ComputeAssistantRouter.Parsed(intent, id, null);
-            if (parsed.needsId() && (id == null || id < 1)) return null;
+            if (parsed.needsId() && (id == null || id < 1 || !ComputeAssistantRouter.containsExactId(question,id))) return null;
+            if (!parsed.needsId() && !number.isNull()) return null;
+            // 模型仅补充只读分类；写意图必须由确定性路由识别具体主体。
+            if (Set.of("STOP_WORKFLOW", "CANCEL_REQUEST").contains(intent)) return null;
             return parsed;
         } catch (Exception e) {
             return null;

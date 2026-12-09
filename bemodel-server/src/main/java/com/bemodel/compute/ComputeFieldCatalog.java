@@ -17,11 +17,22 @@ final class ComputeFieldCatalog {
     static final String JOB = "JOB";
     static final String GROUP = "GROUP";
     static final String ACTION_RESULT = "ACTION_RESULT";
+    static final String RUNTIME_INSTANCE = "RUNTIME_INSTANCE";
 
     private ComputeFieldCatalog() {
     }
 
     private static final List<ComputeFieldPolicy> POLICIES = List.of(
+            p(RUNTIME_INSTANCE, "id", ComputeSensitivity.INTERNAL, false, "运行实例登记编号，仅管理界面使用"),
+            p(RUNTIME_INSTANCE, "instance_key", ComputeSensitivity.INTERNAL, false, "节点范围内的完整容器编号"),
+            p(RUNTIME_INSTANCE, "instance_name", ComputeSensitivity.SENSITIVE, false, "容器名称可能包含内部项目或人员信息"),
+            p(RUNTIME_INSTANCE, "node_key", ComputeSensitivity.INTERNAL, false, "采集节点稳定标识，不等于执行器地址"),
+            p(RUNTIME_INSTANCE, "source_kind", ComputeSensitivity.INTERNAL, false, "真实/模拟来源阶段"),
+            p(RUNTIME_INSTANCE, "runtime_state", ComputeSensitivity.INTERNAL, false, "最近观测状态，不代替作业或持有账本"),
+            p(RUNTIME_INSTANCE, "gpu_uuids", ComputeSensitivity.INTERNAL, false, "请求可见 GPU 标识，不等于实际使用"),
+            p(RUNTIME_INSTANCE, "project_id", ComputeSensitivity.INTERNAL, false, "由已登记业务主体派生的归属"),
+            p(RUNTIME_INSTANCE, "owner_employee_id", ComputeSensitivity.SENSITIVE, false, "业务责任人身份"),
+            p(RUNTIME_INSTANCE, "reason", ComputeSensitivity.SENSITIVE, false, "人工核实依据，不进入通用知识或 Agent 工具"),
             // 申请：身份和启动配置属于敏感边界；资源规格和状态可供 Agent 解释。
             p(REQUEST, "id", ComputeSensitivity.PUBLIC, true, "申请编号"),
             p(REQUEST, "projectId", ComputeSensitivity.INTERNAL, true, "项目归属，不含成本中心明细"),

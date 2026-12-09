@@ -1,0 +1,699 @@
+{
+  "version": "a800-knowledge-v1",
+  "articles": [
+    {
+      "id": "R-01",
+      "title": "R-01 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-01",
+        "specification"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "完整规格与正整数卡数；1–4 可选目标，≥5 排队"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "提交、规格校验。失败或等待原因：DENY_SPEC、QUEUE_NO_TARGET。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。R-09 配额规则已废止，不在本目录内。"
+        }
+      ]
+    },
+    {
+      "id": "R-02",
+      "title": "R-02 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-02",
+        "capacity(f,false)"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "三类主机资源分项相加后不超过容量；不计将暂停部署"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "方案、锁内容量重查。失败或等待原因：QUEUE_NO_CAPACITY。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-03",
+      "title": "R-03 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-03",
+        "resources"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "每卡显存、主机资源、互联要求，不能合并多卡显存满足单卡需求"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "方案适配。失败或等待原因：QUEUE_RESOURCE_SHORT。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-04",
+      "title": "R-04 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-04",
+        "selectGroup"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "单卡 FLEX 否则 B、双卡 B、三四卡 A；不借用其他大组"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "目标选择。失败或等待原因：QUEUE_NO_TARGET。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-05",
+      "title": "R-05 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-05",
+        "actionGuard"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "预留有效、通知、摘流、在途归零、停服确认、释放、交接回执的顺序"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "NOTIFY/DRAIN/STOP/HANDOVER/START_JOB。失败或等待原因：NOTIFY_FAILED、ABORT_INFLIGHT、QUEUE_CONFLICT。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-06",
+      "title": "R-06 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-06",
+        "closure"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "确认退出后重跑候选的 R-12/02/03/14，否则跑 R-15"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "收尾：让位/恢复/等待。失败或等待原因：事实错误为 ERROR；分支见 output.outcome。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。R-06 的 PASS 只表示分支计算完成，仍须查看 outcome=HANDOFF/RESTORE/WAIT_RESOURCE。"
+        }
+      ]
+    },
+    {
+      "id": "R-07",
+      "title": "R-07 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-07",
+        "reservationReceipt"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "校验真实事务回执、队首与容量重查、待生效唯一和持有唯一"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "预留事务提交后。失败或等待原因：QUEUE_CONFLICT、DENY_DUPLICATE。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-08",
+      "title": "R-08 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-08",
+        "notification"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "非空接收对象与渠道回执；抢占前失败撤销，恢复后失败重试通知"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "抢占前、恢复后。失败或等待原因：NOTIFY_FAILED。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-10",
+      "title": "R-10 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-10",
+        "audit"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "快照、判断时间、逐条规则版本和结果、有效引用到本集合的证据路径"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "每次决策提交前。失败或等待原因：AUDIT_INCOMPLETE。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-11",
+      "title": "R-11 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-11",
+        "freshness"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "全部证据的时间区间和最大年龄，边界含等号"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "每次决策前。失败或等待原因：QUEUE_STALE_EVIDENCE。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-12",
+      "title": "R-12 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-12",
+        "queueHead"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "等级降序、提交时间升序、编号升序；只允许队首"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "同组仲裁与锁内重查。失败或等待原因：QUEUE_NOT_HEAD。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-13",
+      "title": "R-13 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-13",
+        "preemption"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "TRAIN 严格高于部署、允许抢占、仅 A/B 多卡部署；作业不可抢、单卡保留"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "抢占授权、动作前。失败或等待原因：QUEUE_NOT_PREEMPTIBLE。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-14",
+      "title": "R-14 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-14",
+        "health"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "选择组内不重复的健康卡，数量等于要求；未知不按健康"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "启动、让位复查。失败或等待原因：QUEUE_GROUP_UNHEALTHY。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "R-15",
+      "title": "R-15 规则说明",
+      "category": "RULE",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "R-15",
+        "restore"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力规则定义与只读演练",
+          "version": "M-02 / a800-m02-v1",
+          "locator": "docs/A800-compute-m02.md"
+        },
+        {
+          "title": "A800 规则检查实现",
+          "version": "a800-m02-v1",
+          "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        }
+      ],
+      "sections": [
+        {
+          "title": "检查内容",
+          "text": "全组健康，恢复投影不超容量"
+        },
+        {
+          "title": "检查位置与失败原因",
+          "text": "恢复判定、启动前。失败或等待原因：RECOVERY_UNHEALTHY、RECOVERY_NO_CAPACITY。"
+        },
+        {
+          "title": "判读边界",
+          "text": "说明基于 A800 v0.7，不表示当前规则已发布或生效。实际结果以正式决策的规则版本、封存证据、逐条结果和账本为准；只读演练不授予执行权限。"
+        }
+      ]
+    },
+    {
+      "id": "recovery-runbook",
+      "title": "原部署恢复手册",
+      "category": "RECOVERY",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "恢复手册",
+        "恢复流程",
+        "如何恢复",
+        "恢复等待",
+        "恢复失败"
+      ],
+      "sources": [
+        {
+          "title": "A800 算力本体评审稿",
+          "version": "v0.7",
+          "locator": "A800算力本体-评审稿-v0.7.md §5.3–5.5"
+        },
+        {
+          "title": "B 组抢占、接续与恢复接口",
+          "version": "V15/V16",
+          "locator": "docs/A800-compute-preemption-recovery-api.md"
+        }
+      ],
+      "sections": [
+        {
+          "title": "适用范围",
+          "text": "适用于 A800 v0.7 模拟流程的 B 组抢占与接续。真实节点执行器和通知渠道尚未接入；本手册不提供宿主机命令，也不执行恢复。"
+        },
+        {
+          "title": "恢复依据",
+          "text": "先在流程详情和申请追溯核对 original_deployment_id、原卡组及固定 deployment_revision。抢占前必须显式登记每卡显存、互联要求和 harness 责任。后续配置变化不得改写原恢复依据；缺配置时保持阻断，联系平台维护人补齐登记。"
+        },
+        {
+          "title": "收尾与等待",
+          "text": "确认训练已退出后释放训练分配，保留原部署恢复责任。收尾先重新核验合格队首，让位时通过 continuation_of_workflow_id 接续并继承恢复责任；无合格接手者才检查原部署恢复。R-15 检查整组健康及恢复投影；资源不足时保持 WAIT_RESOURCE 与保护容量，等待新观测、队列或资源变化后受控重评。"
+        },
+        {
+          "title": "恢复顺序",
+          "text": "按原卡组和原修订启动模型，查询固定操作编号回执，健康检查通过后才能接回流量，最后处理恢复通知。流程达到 DONE / RESTORED 并且持有账本一致，才能确认恢复完成。"
+        },
+        {
+          "title": "恢复失败",
+          "text": "查看失败动作、原因码及是否仍为 UNKNOWN；未知先核对原编号，不能新发启动。恢复或健康检查失败时保留恢复责任，不接流量；由管理员核实现场后按已有人工重试入口填写原因。恢复后通知失败只重试通知，不重复启动。"
+        }
+      ]
+    },
+    {
+      "id": "failure-runbook",
+      "title": "故障处理与人工接管",
+      "category": "TROUBLESHOOTING",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "故障处理",
+        "人工接管",
+        "通知失败",
+        "回执未知",
+        "UNKNOWN",
+        "证据过期",
+        "恢复失败"
+      ],
+      "sources": [
+        {
+          "title": "A800 功能改造与新增清单",
+          "version": "v0.2",
+          "locator": "BeModel算力治理Agent功能改造与新增清单-v0.2.md §5.2、N-15"
+        },
+        {
+          "title": "动作管理与未知结果核对",
+          "version": "N-12",
+          "locator": "docs/A800-compute-execution-action-api.md"
+        },
+        {
+          "title": "数据治理、追溯与告警",
+          "version": "M-09/M-10/M-11",
+          "locator": "docs/A800-compute-governance-trace-alert-api.md"
+        }
+      ],
+      "sections": [
+        {
+          "title": "证据过期或来源冲突",
+          "text": "在数据治理页核对来源、负责人、观测时间和快照。由运维修复采集并重新采集，再执行治理核实；旧封存证据不覆盖。新事实合格后仍需重新决策，关闭问题不会直接释放或批准资源。"
+        },
+        {
+          "title": "通知失败与摘流",
+          "text": "抢占通知失败或超时进入撤销及补偿；站内已读不表示渠道投递成功。已摘流或停服的流程需核对现场及恢复责任，不能直接清空预留或持有。"
+        },
+        {
+          "title": "回执未知与超时",
+          "text": "在流程、动作和追溯页记录申请、流程、动作编号与原因码。UNKNOWN 或发送超时先查询原固定操作编号；尚未确认退出时保留实际持有，不重复发送，也不假定失败后释放。"
+        },
+        {
+          "title": "启动或恢复失败",
+          "text": "训练启动失败先确认训练清理和退出，再处理原部署恢复。恢复容量不足继续等待，健康检查失败不接流量。管理员重试须填写原因并遵守当前步骤与安全条件；重复核对或重试不能产生第二次持有。"
+        },
+        {
+          "title": "交接与升级",
+          "text": "将申请/流程/动作编号、固定规则和快照编号、失败步骤、原因码、当前恢复责任交给运维、平台维护人及已登记的 harness 团队。通过受权限控制的追溯页核对明细；不要把凭据、启动配置或原始回执复制到通用知识库。完整异常自动补偿仍在完善，阻断时保留现场及责任。"
+        }
+      ]
+    },
+    {
+      "id": "knowledge-boundary",
+      "title": "知识范围、出处与版本",
+      "category": "BOUNDARY",
+      "documentVersion": "1.0.0",
+      "policyVersion": "A800-v0.7",
+      "updatedAt": "2026-12-09",
+      "owner": "算力平台维护人",
+      "tags": [
+        "知识范围",
+        "知识库",
+        "知识目录",
+        "版本说明"
+      ],
+      "sources": [
+        {
+          "title": "A800 知识治理与数据治理报告（技术版）",
+          "version": "v0.1",
+          "locator": "A800知识治理与数据治理报告-技术版-v0.1.md §1、§2.5、§3.4"
+        },
+        {
+          "title": "A800 功能改造与新增清单",
+          "version": "v0.2",
+          "locator": "BeModel算力治理Agent功能改造与新增清单-v0.2.md M-14"
+        }
+      ],
+      "sections": [
+        {
+          "title": "收录内容",
+          "text": "仅收录经过代码评审的规则说明、恢复手册和故障处理说明。内容随代码版本发布，documentVersion 标识本文修订，policyVersion 标识适用业务基线；修改时更新文档版本、日期及出处。"
+        },
+        {
+          "title": "事实与知识分开",
+          "text": "医疗知识、账号操作日志、个人明细、凭据与启动命令、原始动作回执、实时资源事实不进入本目录。实时状态只走现有受权限控制的业务查询；不调用医疗知识检索或嵌入服务。没有上传、自动抓取日志或从用户提问写入知识的接口。"
+        },
+        {
+          "title": "版本判读",
+          "text": "文档适用于 A800 v0.7 模拟环境，不能证明当前规则已激活。历史决策按当时固定快照解释，当前账本不等于完整历史回放。知识回答只引用文档，不形成批准、启动、停止或恢复结论。"
+        }
+      ]
+    }
+  ]
+}

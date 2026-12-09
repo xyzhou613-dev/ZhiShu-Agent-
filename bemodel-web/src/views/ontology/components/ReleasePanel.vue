@@ -2,7 +2,7 @@
   <ComputeReleaseStatus v-if="conceptStore.concepts.some(c => c.code.startsWith('COMPUTE_'))" :key="releases[0]?.id || 'initial'" />
   <el-row :gutter="16">
     <!-- 左栏：版本发布 -->
-    <el-col :span="10">
+    <el-col :span="runtimeStore.computeMode ? 24 : 10">
       <el-card>
         <template #header><span>版本发布</span></template>
         <div class="current-version">
@@ -37,7 +37,7 @@
     </el-col>
 
     <!-- 右栏：LLM 调用审计 -->
-    <el-col :span="14">
+    <el-col v-if="!runtimeStore.computeMode" :span="14">
       <el-card>
         <template #header><span>LLM 调用审计</span></template>
         <div class="llm-stats" v-loading="loadingStats">
@@ -364,10 +364,12 @@
 
 <script setup>
 import { useUserStore } from '../../../store/user'
+import { useRuntimeStore } from '../../../store/runtime'
 import { useConceptStore } from '../../../store/concept'
 import ComputeReleaseStatus from './ComputeReleaseStatus.vue'
 const conceptStore = useConceptStore()
 const userStore = useUserStore()
+const runtimeStore = useRuntimeStore()
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
@@ -755,7 +757,7 @@ const loadLlm = async () => {
 onMounted(() => {
   conceptStore.fetchAll()
   loadReleases()
-  loadLlm()
+  if (!runtimeStore.computeMode) loadLlm()
 })
 </script>
 

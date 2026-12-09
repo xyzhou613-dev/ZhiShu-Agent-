@@ -20,7 +20,7 @@
       <p class="text">{{ result.answer }}</p>
       <div v-if="result.citations?.length" class="citations">
         <span>依据：</span>
-        <el-tag v-for="cite in result.citations" :key="cite.kind + cite.id" type="info" size="small">{{ cite.kind }} #{{ cite.id }}</el-tag>
+        <el-tag v-for="cite in result.citations" :key="cite.kind + cite.id" type="info" size="small">{{ cite.kind }} #{{ cite.id }}{{ cite.documentVersion ? ' · 文档 ' + cite.documentVersion + ' · ' + cite.policyVersion : '' }}</el-tag>
       </div>
       <div v-if="result.needsConfirmation" class="confirm">
         <el-alert :title="`这是写操作：${label(result.action.intent)} #${result.action.id}`" type="warning" :closable="false" description="确认后才会调用后端停止或取消接口；未确认不会改变任何调度事实。" />
@@ -39,10 +39,10 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import request from '../../api/request'
 
-const examples = ['卡组状态', '申请 1 的状态', '流程 1 的进度', '队列', '告警', '治理问题', '追溯申请 1']
+const examples = ['卡组状态', '申请 1 的状态', '流程 1 的进度', '队列', '告警', '治理问题', '追溯申请 1', 'R-15 规则说明', '恢复手册', '故障处理']
 const labels = { GROUPS: '卡组状态', REQUEST: '申请状态', WORKFLOW: '流程进度', JOB: '作业状态', QUEUE: '队列', ALERTS: '流程告警', GOVERNANCE: '数据治理', TRACE: '申请追溯', STOP_WORKFLOW: '停止流程', CANCEL_REQUEST: '取消申请', DENIED: '无权限', UNKNOWN: '需要补充' }
 const question = ref(''), result = ref(null), error = ref(''), busy = ref(false), actionState = ref('')
-const label = intent => labels[intent] || intent
+const label = intent => intent === 'KNOWLEDGE' ? '算力知识' : labels[intent] || intent
 const pretty = value => JSON.stringify(value, null, 2)
 
 async function ask (preset) {
@@ -74,7 +74,7 @@ async function confirmAction () {
 .answer { margin-top: 10px; }
 .head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .mode { color: var(--el-text-color-secondary); font-size: 12px; }
-.text { line-height: 1.8; margin: 0 0 12px; }
+.text { line-height: 1.8; margin: 0 0 12px; white-space: pre-wrap; }
 .citations { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; color: var(--el-text-color-secondary); font-size: 12px; }
 .confirm { margin: 12px 0; display: flex; flex-direction: column; gap: 10px; }
 pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 12px; }

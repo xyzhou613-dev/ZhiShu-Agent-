@@ -17,6 +17,8 @@ import java.util.Set;
  */
 enum ComputeOperation {
     RESOURCE_QUERY("资源与卡组查询", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
+    RUNTIME_IDENTITY_QUERY("查询容器归属与历史", Kind.READ, "ADMIN", "EDITOR"),
+    RUNTIME_IDENTITY_WRITE("登记容器观测与核实归属", Kind.WRITE, "ADMIN"),
     CAPACITY_PREVIEW("容量预览", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
 
     REQUEST_SUBMIT("提交算力申请", Kind.WRITE, "ADMIN", "EDITOR"),
@@ -69,6 +71,8 @@ enum ComputeOperation {
     GOVERNANCE_SCAN("检查与核实算力数据质量", Kind.WRITE, "ADMIN", "EDITOR"),
     ALERT_REVIEW("刷新及已读算力告警", Kind.WRITE, "ADMIN", "EDITOR"),
 
+    KNOWLEDGE_QUERY("查询算力规则说明与操作手册", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
+    MCP_QUERY("调用算力 MCP 只读工具", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     ASSISTANT_QUERY("算力助手问答", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     ASSISTANT_ACTION("算力助手停止或取消", Kind.WRITE, "ADMIN", "EDITOR"),
 
