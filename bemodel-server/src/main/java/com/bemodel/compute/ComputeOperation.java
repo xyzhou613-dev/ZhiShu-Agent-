@@ -38,6 +38,7 @@ enum ComputeOperation {
     QUEUE_QUERY("查询队列", Kind.READ, "ADMIN", "EDITOR"),
     QUEUE_REEVALUATE("手动重评队列", Kind.WRITE, "ADMIN", "EDITOR"),
 
+    NODE_OBSERVATION_INGEST("上报节点观测", Kind.WRITE, "ADMIN"),
     EVIDENCE_CAPTURE("采集服务端证据", Kind.WRITE, "ADMIN", "EDITOR"),
     EVIDENCE_QUERY("查询证据快照", Kind.READ, "ADMIN", "EDITOR"),
 

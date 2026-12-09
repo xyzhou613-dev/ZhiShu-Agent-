@@ -181,15 +181,31 @@ final class ComputeEvidenceService {
     }
 
     private JsonNode policy(JsonNode settings, String code) {
-        for (JsonNode asset : settings.path("dataAssets")) if (code.equals(asset.path("asset_code").asText())) {
-            if (!asset.path("authoritative_source").isTextual() || asset.path("authoritative_source").asText().isBlank()
-                    || asset.hasNonNull("max_age_seconds") && (!asset.path("max_age_seconds").canConvertToLong()
-                    || asset.path("max_age_seconds").asLong() <= 0)) break;
-            var policy = json.createObjectNode();
-            for (String key : List.of("asset_code", "version", "source_kind", "authoritative_source", "max_age_seconds")) policy.set(key, asset.path(key));
-            return policy;
+        JsonNode asset = configuredPolicy(settings, code);
+        var policy = json.createObjectNode();
+        for (String key : List.of("asset_code", "version", "source_kind", "authoritative_source", "max_age_seconds")) {
+            policy.set(key, asset.path(key));
         }
-        throw new BizException("生效集合缺少证据来源或时效配置: " + code);
+        return policy;
+    }
+
+    static JsonNode configuredPolicy(JsonNode settings, String code) {
+        for (JsonNode asset : settings.path("dataAssets")) {
+            if (!code.equals(asset.path("asset_code").asText())) continue;
+            JsonNode source = asset.path("authoritative_source");
+            JsonNode age = asset.path("max_age_seconds");
+            if (source.isTextual() && !source.asText().isBlank()
+                    && (!asset.hasNonNull("max_age_seconds")
+                    || age.isIntegralNumber() && age.canConvertToLong() && age.longValue() > 0)) {
+                return asset;
+            }
+            break;
+        }
+        throw new BizException("SOURCE_POLICY_UNAVAILABLE：生效集合缺少来源或时效配置 " + code);
+    }
+
+    static long maxAgeSeconds(JsonNode policy, long ruleMaxAge) {
+        return policy.hasNonNull("max_age_seconds") ? Math.min(ruleMaxAge, policy.path("max_age_seconds").asLong()) : ruleMaxAge;
     }
 
     private void collect(List<Evidence> evidence, List<String> issues, List<Map<String,Object>> rows,
@@ -209,6 +225,11 @@ final class ComputeEvidenceService {
         var reasons = new ArrayList<String>();
         if (!"OK".equals(row.get("status"))) reasons.add("OBSERVATION_ERROR");
         if (!policy.path("authoritative_source").asText().equals(row.get("source"))) reasons.add("SOURCE_MISMATCH");
+        Object ingestedKind = row.get("ingest_source_kind");
+        if (ingestedKind != null) {
+            if (!ingestedKind.equals(policy.path("source_kind").asText())) reasons.add("SOURCE_KIND_MISMATCH");
+            if (row.get("error_detail") != null) values.put("errorCode", row.get("error_detail").toString());
+        }
         if (!Set.of("PLATFORM", "SIMULATED", "CONNECTED").contains(policy.path("source_kind").asText())) reasons.add("SOURCE_NOT_CONNECTED");
         if (!kind.equals(row.get("source_subject_kind")) || !sourceKey.equals(row.get("source_subject_key"))) reasons.add("SUBJECT_MISMATCH");
         for (String key : keys) {
@@ -218,7 +239,7 @@ final class ComputeEvidenceService {
             if (!valid) reasons.add("INVALID_VALUE:" + key);
             else values.set(key, value);
         }
-        long maxAge = policy.hasNonNull("max_age_seconds") ? Math.min(ruleMaxAge, policy.path("max_age_seconds").asLong()) : ruleMaxAge;
+        long maxAge = maxAgeSeconds(policy, ruleMaxAge);
         // Check the latest still-valid record of each source. Conflicting reports are not
         // resolved by silently choosing whichever source happened to write last.
         var alternatives = store.jdbc().queryForList("""

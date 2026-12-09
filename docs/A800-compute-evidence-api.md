@@ -57,7 +57,7 @@ N-05 另将当前作业的分配（包括其他节点或已关闭状态）与节
 
 - 对每个已登记 GPU 及节点，选择 `observed_at <= asOf` 的最新观测；同时间按编号倒序。最新一条失败时保留失败，不回退到较早的成功记录。
 - 按同一个 `asOf` 检查 `observedAt <= asOf <= validUntil` 和最大年龄。最大年龄使用已发布 R-11 的 maxAgeSeconds；资产另有上限时取两者最小值。资产上限为空时使用 R-11 上限，不修改资产登记。
-- 来源必须匹配发布时的 authoritative_source，来源阶段须为 SIMULATED / PLATFORM / CONNECTED。GPU 使用 GPU UUID 核对，节点使用 nodeKey 核对。
+- 来源必须匹配发布时的 authoritative_source，来源阶段须为 SIMULATED / PLATFORM / CONNECTED。N-16 上报还须与入库时记录的来源类型一致，防止换配后将测试数据认作真实数据。GPU 使用 GPU UUID 核对，节点使用 nodeKey 核对。
 - GPU 的 healthy / occupied 必须是 JSON 布尔值。节点三个水位必须是非负、可用 BIGINT 表示的整数字节值。字符串 `"true"` 和字符串字节值不会被当成合格数据。
 - 缺失观测只登记 MISSING_OBSERVATION，不伪造 evidence、采集时间或零值。失败、过期和类型错误会保留实际记录及原因，快照的 manifest.usable 为 false。
 - 观测中的 healthy=false 是已采集的健康事实；是否满足资源方案由后续对应规则检查。R-11 不替代资源健康和容量判定。
@@ -66,7 +66,7 @@ N-05 另将当前作业的分配（包括其他节点或已关闭状态）与节
 
 manifest.usable 只表示本次必需观测的来源、身份、字段类型和时效可用，不代表资源可分配、容量足够或申请已批准。
 
-当前固定教学样例观测在 `2026-11-06T10:00:30Z` 到期，且没有节点水位观测。在此之后采集，看到 STALE_EVIDENCE / MISSING_OBSERVATION 是预期结果，不会自动刷新这些时间或假装接通真实监控。本次不新增采集上报接口，真实采集和完整数据治理仍由 N-16 / M-09 接入。
+当前固定教学样例观测在 `2026-11-06T10:00:30Z` 到期，且没有节点水位观测。在此之后采集，看到 STALE_EVIDENCE / MISSING_OBSERVATION 是预期结果，不会自动刷新这些时间或假装接通真实监控。V19 接收并保存节点上报，见 [N-16 节点观测上报接口](A800-compute-node-observation-api.md)。真实节点采集进程另行接入。
 
 ## PowerShell 示例
 

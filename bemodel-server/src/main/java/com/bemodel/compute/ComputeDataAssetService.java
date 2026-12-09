@@ -59,7 +59,7 @@ public class ComputeDataAssetService {
         return safe;
     }
     public Map<String,Object> collectionContract() {
-        return Map.of("requiredFields",List.of("subjectId","resourceId","eventType","timestamp","value","source"),"timeFormat","UTC ISO-8601","gpuIdentity",List.of("gpuUuid","nodeId","localIndex"),"failurePolicy","采集失败显式报 ERROR，不能补零、改旧采集时间或充当健康空闲","authorityPolicy","以登记的权威来源为准；监控事实与平台预留分别保存；安全冲突先阻断核对","ingestionEnabled",false,"assets",list(true));
+        return Map.of("requiredFields",List.of("subjectId","resourceId","eventType","timestamp","value","source"),"timeFormat","UTC ISO-8601","gpuIdentity",List.of("gpuUuid","nodeId","localIndex"),"failurePolicy","采集失败显式报 ERROR，不能补零、改旧采集时间或充当健康空闲","authorityPolicy","以登记的权威来源为准；监控事实与平台预留分别保存；安全冲突先阻断核对","ingestionEnabled",true,"ingestionPath",ComputeNodeObservationController.PATH,"assets",list(true));
     }
     private JsonNode read(String value) { try{return json.readTree(value);}catch(Exception e){throw new IllegalStateException("数据资产字段契约损坏",e);} }
     private String text(JsonNode b,String k,int max) { var v=b.path(k);if(!v.isTextual()||v.asText().isBlank()||v.asText().length()>max) throw new BizException(k+" 必须是非空文本且长度不超过 "+max);return v.asText().trim(); }

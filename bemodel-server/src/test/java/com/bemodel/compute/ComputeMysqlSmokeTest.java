@@ -154,7 +154,7 @@ class ComputeMysqlSmokeTest {
         assertEquals(10,assets.path("data").size(),assets.toString());
         JsonNode contract=get("/api/compute/data-contract",headers).path("data");
         assertEquals(6,contract.path("requiredFields").size());
-        assertFalse(contract.path("ingestionEnabled").asBoolean(true));
+        assertTrue(contract.path("ingestionEnabled").asBoolean());
         for(var asset:contract.path("assets")) {
             assertNotEquals("SENSITIVE",asset.path("sensitivity").asText());
             for(var field:asset.path("fields")) assertNotEquals("SENSITIVE",field.path("sensitivity").asText());

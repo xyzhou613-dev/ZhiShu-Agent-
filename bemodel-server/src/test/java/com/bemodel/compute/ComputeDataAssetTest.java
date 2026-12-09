@@ -33,7 +33,7 @@ class ComputeDataAssetTest {
             var safe=s.projectForAgent("DEPLOYMENT_BASELINE","deployment_revision",raw);
             assertEquals(Map.of("id",2L,"memory_bytes",1024L),safe);
             assertTrue(s.projectForAgent("IDENTITY_ORGANIZATION","employee",Map.of("email","private","id",1)).isEmpty());
-            assertEquals(false,s.collectionContract().get("ingestionEnabled"));
+            assertEquals(true,s.collectionContract().get("ingestionEnabled"));
         }
     }
     @Test void editsAreVersionedAuditedAndRollbackWithAuditFailure() throws Exception {
