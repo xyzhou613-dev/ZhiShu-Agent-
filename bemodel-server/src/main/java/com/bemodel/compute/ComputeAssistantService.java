@@ -35,11 +35,12 @@ final class ComputeAssistantService {
     private final ComputeDatabase.Store store;
     private final DeepSeekClient llm;
     private final ObjectMapper json;
+    private final ComputeKnowledgeService knowledge;
 
     ComputeAssistantService(ComputeGroupQuery groups, ComputeRequestService requests, ComputeWorkflowService workflows,
                             ComputeQueueService queue, ComputeAlertService alerts, ComputeGovernanceService governance,
                             ComputeTraceService traces, ComputeRuntimeSettings settings, ComputeDatabase.Store store,
-                            DeepSeekClient llm, ObjectMapper json) {
+                            DeepSeekClient llm, ObjectMapper json, ComputeKnowledgeService knowledge) {
         this.groups = groups;
         this.requests = requests;
         this.workflows = workflows;
@@ -51,6 +52,7 @@ final class ComputeAssistantService {
         this.store = store;
         this.llm = llm;
         this.json = json;
+        this.knowledge = knowledge;
     }
 
     private record Answer(String intent, Long id, String text, Object facts, List<Map<String, Object>> citations,
@@ -76,7 +78,7 @@ final class ComputeAssistantService {
         }
         Answer answer = parsed.clarify() != null
                 ? new Answer(ComputeAssistantRouter.UNKNOWN, null, parsed.clarify(), Map.of("allowed", true), List.of(), false)
-                : dispatch(parsed);
+                : "KNOWLEDGE".equals(parsed.intent()) ? knowledgeAnswer(text) : dispatch(parsed);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("question", text);
         result.put("intent", answer.intent());
@@ -108,6 +110,23 @@ final class ComputeAssistantService {
             default -> new Answer(ComputeAssistantRouter.UNKNOWN, null, "暂未识别该问题，请换一种说法。",
                     Map.of("allowed", true), List.of(), false);
         };
+    }
+
+    private Answer knowledgeAnswer(String question) {
+        if (!allowed(ComputeOperation.KNOWLEDGE_QUERY)) return denied(ComputeOperation.KNOWLEDGE_QUERY);
+        String query = question.length() > 200 ? question.substring(0, 200) : question;
+        if (question.contains("规则说明") && !question.matches("(?is).*R-\\d{2}.*")) query = "";
+        var result = knowledge.search(query, question.contains("规则说明") ? "RULE" : "");
+        var articles = result.articles().stream().limit(4).toList();
+        String text = articles.isEmpty() ? "未找到匹配的算力知识。可到算力知识页查看规则说明、恢复手册和故障处理。"
+                : articles.stream().map(a -> a.title() + "（文档 " + a.documentVersion() + "，适用 " + a.policyVersion() + "）："
+                    + a.sections().stream().map(s -> s.title() + "：" + s.text()).collect(java.util.stream.Collectors.joining("\n")))
+                    .collect(java.util.stream.Collectors.joining("\n\n"));
+        text += "\n说明文档不代表当前生效规则或实时状态；执行依据以正式决策、固定快照和账本为准。";
+        var citations = articles.stream().map(a -> Map.<String, Object>of("kind", "KNOWLEDGE", "id", a.id(),
+                "documentVersion", a.documentVersion(), "policyVersion", a.policyVersion(), "sources", a.sources())).toList();
+        return new Answer("KNOWLEDGE", null, text, Map.of("version", result.version(), "articles", articles,
+                "total", result.articles().size(), "applicability", result.applicability()), citations, false);
     }
 
     private Answer groupStatus() {

@@ -30,6 +30,11 @@ final class ComputeAssistantRouter {
         String q = question == null ? "" : question.trim();
         if (q.isEmpty()) return clarify("请先描述要查询的内容，例如“卡组状态”“申请 3 的状态”“流程 2 的进度”。");
 
+        if (Pattern.compile("(?i)(?<![a-z0-9])R-\\d{2}(?!\\d)").matcher(q).find()
+                || has(q, "知识库", "知识目录", "规则说明", "恢复手册", "恢复流程", "如何恢复", "故障处理", "人工接管")) {
+            return new Parsed("KNOWLEDGE", null, null);
+        }
+
         Parsed action = parseAction(q);
         if (action != null) return action;
 

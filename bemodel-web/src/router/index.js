@@ -16,6 +16,7 @@ const routes = [
     children: [
       { path: 'compute/overview', component: () => import('../views/compute/Overview.vue'), meta: { title: '算力资源总览' } },
       { path: 'compute/assistant', component: () => import('../views/compute/Assistant.vue'), meta: { title: '算力助手' } },
+      { path: 'compute/knowledge', component: () => import('../views/compute/Knowledge.vue'), meta: { title: '算力知识' } },
       { path: 'compute/governance', component: () => import('../views/compute/Governance.vue'), meta: { title: '算力数据治理' } },
       { path: 'compute/trace', component: () => import('../views/compute/Trace.vue'), meta: { title: '算力申请追溯' } },
       { path: 'compute/alerts', component: () => import('../views/compute/Alerts.vue'), meta: { title: '算力流程告警' } },
