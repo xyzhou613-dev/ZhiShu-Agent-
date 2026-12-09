@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ComputeResourceQueryTest {
     private static final long G=1073741824L;
     @Test void showsHeldPendingCardsResponsibilityAndPointerMismatchSeparately() throws Exception {
-        try(var db=ComputeMysqlTestDatabase.create()) {
+        try(var db=ComputeMysqlTestDatabase.create("17")) {
             var query=new ComputeGroupQuery(new ComputeDatabase.Store(db.business(),null));
             var at=Instant.parse("2026-11-06T10:00:00Z");
             var b=query.groups("a800-demo",at).stream().filter(g->g.code().equals("B")).findFirst().orElseThrow();
@@ -27,7 +27,7 @@ class ComputeResourceQueryTest {
         }
     }
     @Test void pendingAndOccupiedCountOnceAndReleasedStopsCounting() throws Exception {
-        try(var db=ComputeMysqlTestDatabase.create()) {
+        try(var db=ComputeMysqlTestDatabase.create("17")) {
             var q=new ComputeCapacityQuery(new ComputeDatabase.Store(db.business(),null),ComputeRuleEvaluatorTest.JSON);
             var before=q.preview("a800-demo",1L,2L,2L);
             assertEquals(new ComputeResourceMath.Bytes(72*G,0,0),before.get("projectedBytes"));

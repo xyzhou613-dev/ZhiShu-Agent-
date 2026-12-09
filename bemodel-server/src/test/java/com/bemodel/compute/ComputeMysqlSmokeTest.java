@@ -255,7 +255,7 @@ class ComputeMysqlSmokeTest {
             var result=ok(post(path,body,headers));
             var selection=result.path("selection");
             assertEquals("B",selection.path("targetGroupCode").asText());
-            assertEquals("JOB",selection.path("specBasis").asText());
+            assertEquals("REQUEST",selection.path("specBasis").asText());
             assertEquals(2,selection.path("gpuCount").asInt());
             assertEquals("WAITING",selection.path("selectionStatus").asText());
             assertEquals("admin",selection.path("actor").asText());
@@ -298,14 +298,16 @@ class ComputeMysqlSmokeTest {
             assertFalse(projected.path("run").path("authorizesExecution").asBoolean(true));
             assertEquals(projected,ok(get(path+"/"+projected.path("run").path("id").asLong(),headers)));
             var restored=ok(post(path,Map.of("nodeKey","a800-demo","requestId",1,"mode","RESTORE","restoreRevisionId",2),headers));
-            assertEquals(94489280512L,restored.path("output").path("projectedBytes").path("memoryBytes").asLong());
+            assertEquals(60129542144L,restored.path("output").path("projectedBytes").path("memoryBytes").asLong());
             assertTrue(ok(get(path+"?requestId=1&pageSize=1",headers)).path("total").asLong()>=2);
             assertEquals("容量投影记录不存在",error(get(path+"/"+Long.MAX_VALUE,headers)));
             assertTrue(error(post(path,Map.of("nodeKey","a800-demo","requestId",1,"mode","BAD"),headers)).contains("mode"));
             for(String role:List.of("VIEWER","REVIEWER"))assertEquals(403,http.exchange(path,HttpMethod.GET,new HttpEntity<>(headersForRole(role)),JsonNode.class).getStatusCode().value());
             assertEquals(403,http.exchange(path,HttpMethod.POST,new HttpEntity<>(Map.of("nodeKey","a800-demo","requestId",1),headersForRole("VIEWER")),JsonNode.class).getStatusCode().value());
             assertEquals(0,get(path,headersForRole("EDITOR")).path("code").asInt(-1));
-            assertEquals(77309411328L,ok(get("/api/compute/capacity?nodeKey=a800-demo&jobId=1&pausedDeploymentId=2",headers)).path("projectedBytes").path("memoryBytes").asLong());
+            String capacityPath = "/api/compute/capacity?nodeKey=a800-demo";
+            assertEquals(60129542144L, ok(get(capacityPath, headers)).path("projectedBytes").path("memoryBytes").asLong());
+            assertEquals("该作业不处于待执行或运行状态", error(get(capacityPath + "&jobId=1&pausedDeploymentId=2", headers)));
         }finally{for(var row:previous)databases.platform().update("UPDATE bm_rule SET status=? WHERE id=?",row.get("status"),row.get("id"));}
     }
 
@@ -412,7 +414,7 @@ class ComputeMysqlSmokeTest {
         JsonNode groupB = find(groups, "B");
         assertEquals("DEPLOYMENT", groupB.path("holder").path("kind").asText());
         assertEquals(2, groupB.path("holder").path("id").asInt());
-        assertEquals(1, groupB.path("reservation").path("requestId").asInt());
+        assertTrue(groupB.path("reservation").isNull());
         assertFalse(groupB.path("directlyAllocatable").asBoolean(true));
         assertTrue(find(groups, "FLEX").path("directlyAllocatable").asBoolean());
 
@@ -450,13 +452,12 @@ class ComputeMysqlSmokeTest {
     }
 
     @Test
-    void validatesReferencesAndProtectsApprovedAndQueuedRequests() {
+    void validatesReferencesAndProtectsLegacyAndQueuedRequests() {
         var headers = adminHeaders();
         JsonNode sample = ok(get("/api/compute/requests/1", headers));
-        assertEquals("APPROVED", sample.path("request").path("status").asText());
-        assertEquals(1, sample.path("currentJob").path("id").asLong());
-        assertEquals("仅可取消尚未进入调度的已提交申请",
-                error(post("/api/compute/requests/1/cancel", null, headers)));
+        assertEquals("CANCELLED", sample.path("request").path("status").asText());
+        assertTrue(sample.path("currentJob").isNull());
+        assertEquals(sample.path("request"), ok(post("/api/compute/requests/1/cancel", null, headers)));
         assertEquals("算力申请不存在", error(get("/api/compute/requests/9223372036854775807", headers)));
 
         var body = requestBody(UUID.randomUUID().toString());

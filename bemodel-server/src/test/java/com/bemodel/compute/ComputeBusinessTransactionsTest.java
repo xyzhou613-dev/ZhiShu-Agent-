@@ -39,7 +39,7 @@ class ComputeBusinessTransactionsTest {
         return h;
     }
     @Test void partialHandoverRestoresOriginalHoldAndSuccessfulHandoverHasOneOwner() throws Exception {
-        try(var db=ComputeMysqlTestDatabase.create()) {
+        try(var db=ComputeMysqlTestDatabase.create("17")) {
             var j=db.business();var tx=tx(db);
             assertThrows(IllegalStateException.class,()->tx.writeLocked(1,2,jdbc->handover(jdbc,true)));
             assertNull(j.queryForObject("SELECT ended_at FROM hold_period WHERE id=2",java.time.LocalDateTime.class));

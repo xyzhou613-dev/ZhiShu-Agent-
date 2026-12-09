@@ -81,9 +81,9 @@ class ComputeReviewDatabaseTest {
     }
 
     @Test void upgradePreservesOldWorkflowAndRepeatedMigrationDoesNothing() throws Exception {
-        try (var db = ComputeMysqlTestDatabase.create("15")) {
+        try (var db = ComputeMysqlTestDatabase.create("16")) {
             var before = db.business().queryForMap("SELECT * FROM gpu_group WHERE id=2");
-            var flyway = Flyway.configure().dataSource(db.businessUrl(), ComputeMysqlTestDatabase.username(), ComputeMysqlTestDatabase.password()).locations("classpath:db/a800-compute").load();
+            var flyway = Flyway.configure().dataSource(db.businessUrl(), ComputeMysqlTestDatabase.username(), ComputeMysqlTestDatabase.password()).locations("classpath:db/a800-compute").target("17").load();
             assertEquals(1, flyway.migrate().migrationsExecuted); assertEquals(0, flyway.migrate().migrationsExecuted);
             assertEquals(before, db.business().queryForMap("SELECT * FROM gpu_group WHERE id=2"));
             assertEquals(0, db.business().queryForObject("SELECT COUNT(*) FROM compute_alert", Integer.class));

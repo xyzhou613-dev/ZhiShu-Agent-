@@ -51,7 +51,7 @@ $baseUrl = 'http://127.0.0.1:18080'
 $loginBody = @{ username = 'admin'; password = '<管理员密码>' } | ConvertTo-Json
 $login = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/auth/login" -ContentType 'application/json' -Body $loginBody
 $headers = @{ Authorization = "Bearer $($login.data.token)" }
-$requestId = 2 # 替换为 N-01 提交的申请编号；原样例 1 已有有效分配，不重复入队
+$requestId = 2 # 替换为 N-01 新提交的申请编号；旧教学样例 #1 已退役
 $body = @{ nodeKey = 'a800-demo'; requestId = $requestId } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$baseUrl/api/compute/queue" -Headers $headers -ContentType 'application/json' -Body $body
 Invoke-RestMethod -Uri "$baseUrl/api/compute/queue?nodeKey=a800-demo&pageNum=1&pageSize=20" -Headers $headers

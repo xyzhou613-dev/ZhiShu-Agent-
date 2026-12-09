@@ -22,7 +22,7 @@ class ComputeNormDatabaseTest {
         }
     }
     @Test void activationRequiresExactCardsAndOnlyOccupiedAllocationMayHold() throws Exception {
-        try(var db=ComputeMysqlTestDatabase.create()) {
+        try(var db=ComputeMysqlTestDatabase.create("17")) {
             var j=db.business();
             assertThrows(Exception.class,()->j.update("INSERT INTO hold_period(group_id,allocation_id,started_at) VALUES(2,1,'2026-11-11')"));
             assertThrows(Exception.class,()->j.update("UPDATE gpu_allocation SET status='OCCUPIED' WHERE id=1"));
@@ -36,7 +36,7 @@ class ComputeNormDatabaseTest {
         }
     }
     @Test void existingUniquenessAndTaskIdentitySurviveDirectSql() throws Exception {
-        try(var db=ComputeMysqlTestDatabase.create()) {
+        try(var db=ComputeMysqlTestDatabase.create("17")) {
             var j=db.business();
             assertThrows(Exception.class,()->j.update("INSERT INTO active_job(request_id,job_id) VALUES(1,1)"));
             assertThrows(Exception.class,()->j.update("INSERT INTO gpu_allocation(job_id,group_id,memory_bytes) VALUES(1,1,0)"));

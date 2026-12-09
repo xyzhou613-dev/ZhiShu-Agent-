@@ -12,7 +12,6 @@ import static org.mockito.Mockito.*;
 class ComputePreemptionDatabaseTest {
  ComputeWorkflowDatabaseTest f;ComputeRecoverySpecService specs;long request;
  @BeforeEach void setup()throws Exception{f=new ComputeWorkflowDatabaseTest();f.setup();var provider=mock(ObjectProvider.class);when(provider.getIfAvailable()).thenReturn(f.sim);f.wf.preemption=new ComputePreemptionWorkflow(f.store,f.actions,f.projection,f.queue,f.json,provider);f.wf.preemption.decisions=f.reservations;f.wf.preemption.observationTtl=120;specs=new ComputeRecoverySpecService(f.store);
-  f.j.update("UPDATE gpu_group SET pending_allocation_id=NULL WHERE id=2");f.j.update("UPDATE gpu_allocation SET status='CANCELLED',closed_at=UTC_TIMESTAMP(6),close_reason='ISOLATED_FIXTURE' WHERE id=1");
  }
  @AfterEach void cleanup()throws Exception{if(f!=null)f.cleanup();}
  long register(long vram){return ((Number)specs.register(2,f.json.createObjectNode().put("revisionId",2).put("vramBytesPerGpu",vram).put("gpuInterconnect","NONE").put("harnessTeamId",1).put("declaration","隔离演示：DEMO 团队承担 harness，资源由部署负责人显式声明")).get("id")).longValue();}

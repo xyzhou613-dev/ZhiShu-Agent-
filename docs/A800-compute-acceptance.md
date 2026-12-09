@@ -85,7 +85,7 @@ $overview.data.groups | ConvertTo-Json -Depth 10
 | 验收项 | 预期 |
 |---|---|
 | 节点卡组 | A、B、C、FLEX 四组共八张卡 |
-| B 组 | 模型 B 是实际持有者，训练申请 1 是待生效预留，原因包含 `GROUP_HELD` 和 `GROUP_RESERVED` |
+| B 组 | 模型 B 是实际持有者。V18 升级后，旧样例申请 #1 已取消，B 组没有它的待生效预留。没有其他预留时显示 `GROUP_HELD`。 |
 | FLEX 组 | 有效样例观测下 `directlyAllocatable=true` |
 | 证据过期 | 将时间改为 `2026-11-06T10:00:31Z`，FLEX 组不可直接分配，原因包含 `GPU_EVIDENCE_UNAVAILABLE` |
 | 重启 | Flyway 不重复插入样例，已创建的管理员继续有效 |

@@ -12,7 +12,7 @@ class ComputeRecoveryMigrationTest {
    long snapshot=ComputeReleaseBridge.insert(j,"INSERT INTO evidence_snapshot(as_of) VALUES(UTC_TIMESTAMP(6))");
    long decision=ComputeReleaseBridge.insert(j,"INSERT INTO decision(request_id,kind,outcome,as_of,snapshot_id) SELECT 1,'SUBMISSION','APPROVED',as_of,id FROM evidence_snapshot WHERE id=?",snapshot);
    long workflow=ComputeReleaseBridge.insert(j,"INSERT INTO workflow_run(request_id,decision_id,group_id,job_id,restore_revision_id,step) VALUES(1,?,2,1,2,'RESTORE_CHECK')",decision);
-   var migration=Flyway.configure().dataSource(db.businessUrl(),ComputeMysqlTestDatabase.username(),ComputeMysqlTestDatabase.password()).locations("classpath:db/a800-compute").load();
+   var migration=Flyway.configure().dataSource(db.businessUrl(),ComputeMysqlTestDatabase.username(),ComputeMysqlTestDatabase.password()).locations("classpath:db/a800-compute").target("16").load();
    assertEquals(1,migration.migrate().migrationsExecuted);
    assertEquals(0,migration.migrate().migrationsExecuted);
    assertEquals("RESTORE_CHECK",j.queryForObject("SELECT step FROM workflow_run WHERE id=?",String.class,workflow));

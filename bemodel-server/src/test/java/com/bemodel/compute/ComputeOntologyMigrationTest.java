@@ -102,13 +102,13 @@ class ComputeOntologyMigrationTest {
         assertEquals(4, count(jdbc, "gpu_group"));
         assertEquals(8, count(jdbc, "gpu_device"));
         var state = jdbc.queryForMap("""
-                SELECT d.name, a.status FROM gpu_group g
+                SELECT d.name, g.pending_allocation_id FROM gpu_group g
                 JOIN hold_period h ON h.id=g.current_hold_id
                 JOIN deployment d ON d.id=h.deployment_id
-                JOIN gpu_allocation a ON a.id=g.pending_allocation_id WHERE g.group_code='B'
+                WHERE g.group_code='B' AND h.ended_at IS NULL
                 """);
         assertEquals("模型 B", state.get("name"));
-        assertEquals("PENDING", state.get("status"));
+        assertNull(state.get("pending_allocation_id"));
     }
 
     private static void verifyRelations(JdbcTemplate jdbc) {

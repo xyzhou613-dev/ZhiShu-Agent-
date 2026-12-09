@@ -32,9 +32,12 @@
           </el-table>
           <el-pagination :current-page="requestPage" :page-size="20" :total="requestTotal" layout="prev, pager, next" @current-change="changePage" />
           <el-card v-if="selected"><template #header>申请 #{{ selected.request.id }} · {{ label(selected.request.status) }}</template>
-            <el-button v-if="['SUBMITTED','APPROVED'].includes(selected.request.status)" type="primary" @click="reserve">入队并尝试预留</el-button>
+            <el-button v-if="activeRequest" :disabled="missingBRecovery" type="primary" @click="reserve">入队并尝试预留</el-button>
             <el-button v-if="selected.request.status==='SUBMITTED' && !selected.jobs.length" @click="cancelRequest">取消申请</el-button>
-            <el-alert v-if="waitReason" :title="waitReason" type="warning" :closable="false" />
+            <el-alert v-if="missingBRecovery" title="模型 B 缺少恢复需求，请在上方点击模型 B 并登记后再试。" type="warning" :closable="false" />
+            <el-alert v-if="waitMessage" :title="waitMessage" type="warning" :closable="false">
+              <el-button v-if="staleEvidence && runtime.simulation && runtime.simulatorEnabled && admin && !missingBRecovery" size="small" @click="retryWithObservation">采集模拟观测并重试</el-button>
+            </el-alert>
             <h4>作业历史</h4><el-table :data="selected.jobs" empty-text="尚未产生作业"><el-table-column prop="id" label="作业编号" /><el-table-column label="状态"><template #default="{ row }">{{ label(row.status) }}</template></el-table-column><el-table-column prop="endedAt" label="结束时间（UTC）" /><el-table-column label="操作"><template #default="{ row }"><el-button v-if="row.status==='FAILED'" link @click="retryJob(row)">重试失败作业</el-button></template></el-table-column></el-table>
           </el-card>
           <h3>节点队列</h3><el-table :data="queue" empty-text="没有等待的申请"><el-table-column prop="requestId" label="申请" /><el-table-column prop="targetGroupCode" label="目标组" /><el-table-column prop="position" label="组内顺序" /><el-table-column prop="reasonCode" label="等待原因" /><el-table-column prop="submittedAt" label="原提交时间" /></el-table>
@@ -78,6 +81,17 @@ import { useUserStore } from '../../store/user'
 const user=useUserStore(), admin=computed(()=>user.user?.role==='ADMIN'),canWrite=computed(()=>['ADMIN','EDITOR'].includes(user.user?.role))
 const runtime=ref(null),busy=ref(false),error=ref(''),tab=ref(canWrite.value?'requests':'workflows'),requests=ref([]),queue=ref([]),workflows=ref([]),selected=ref(null),flow=ref(null),action=ref(null),waitReason=ref(''),requestPage=ref(1),requestTotal=ref(0),flowPage=ref(1),flowTotal=ref(0)
 const deployments=ref([]),recovery=ref({deployment:null,vram:null,interconnect:'',harness:null,declaration:''})
+const selectedQueueEntry = computed(() => queue.value.find(row => row.requestId === selected.value?.request.id))
+const activeRequest = computed(() => ['SUBMITTED', 'APPROVED'].includes(selected.value?.request.status))
+const missingBRecovery = computed(() => activeRequest.value &&
+  (selectedQueueEntry.value?.targetGroupCode === 'B' || selected.value.request.requestedGpuCount === 2) &&
+  deployments.value.some(row => row.group_code === 'B' && row.actual_revision_id && !row.recovery_spec_id))
+const staleEvidence = computed(() => activeRequest.value &&
+  (waitReason.value || selectedQueueEntry.value?.reasonCode) === 'QUEUE_STALE_EVIDENCE')
+const waitMessage = computed(() => {
+  if (staleEvidence.value) return '资源观测已过期，需要采集新的观测后再试。'
+  return waitReason.value ? `暂不能创建流程：${waitReason.value}` : ''
+})
 const form=ref({employeeId:1,projectId:1,taskTypeId:1,gpus:1,memory:1,vram:1,image:'demo/train'});let clientKey=crypto.randomUUID()
 const names={SUBMITTED:'已提交',APPROVED:'已批准',PENDING:'待执行',RUNNING:'运行中',UNKNOWN:'结果未知，等待核对',FAILED:'失败',SUCCEEDED:'已确认成功',STOPPED:'已停止',COMPLETED:'已完成',CANCELLED:'已取消',HANDOVER:'原子交接',START_JOB:'启动作业',STOP_JOB:'停止作业',RELEASE:'确认后回收',DONE:'已结束',READY:'待推进',START_FAILED:'启动失败后已回收'}
 Object.assign(names,{NOTIFY:'抢占前通知',DRAIN:'摘流',WAIT_INFLIGHT:'等待在途请求结束',STOP:'确认原部署停服',ABORT_STOPPED:'撤销训练并恢复原部署',RESTORE_CHECK:'重评恢复与队列',RESTORE:'按固定修订恢复',HEALTH_CHECK:'恢复后健康检查',RESUME_TRAFFIC:'接回流量',RESTORED_NOTICE:'恢复后通知',ABORT_HEALTH:'撤销后的健康检查',ABORT_RESUME:'撤销后接回流量',OWED:'待恢复，责任保留',WAITING:'等待恢复资源',RESTORING:'恢复资源已保留',CHECKING:'恢复后检查中',RESTORED:'恢复与接流量已确认',NOT_REQUIRED:'未改变原部署，无需恢复',
@@ -91,14 +105,38 @@ const selectWorkflow=row=>guarded(async()=>{flow.value=await request.get(`/compu
 const selectAction=row=>{if(canWrite.value)guarded(async()=>{action.value=(await request.get(`/compute/execution-actions/${row.id}`)).action})}
 const changePage=p=>{requestPage.value=p;refresh()};const changeFlowPage=p=>{flowPage.value=p;refresh()}
 const submit=()=>guarded(async()=>{const f=form.value;const row=await request.post('/compute/requests',{employeeId:f.employeeId,projectId:f.projectId,taskTypeId:f.taskTypeId,clientRequestKey:clientKey,requestedGpuCount:f.gpus,requestedResourceSpec:{memoryBytes:f.memory*1073741824,vramBytesPerGpu:f.vram*1073741824,gpuInterconnect:'NONE'},launchSpec:{imageRef:f.image.trim()}});clientKey=crypto.randomUUID();selected.value=await request.get(`/compute/requests/${row.id}`);await load();ElMessage.success(`申请 #${row.id} 已提交`)})
-const reserve=()=>guarded(async()=>{const body={nodeKey:runtime.value.nodeKey,requestId:selected.value.request.id};const existing=await request.get('/compute/reservations',{params:{requestId:body.requestId}});let r={receipt:existing.list.find(row=>['PENDING','OCCUPIED'].includes(row.allocationStatus))};if(!r.receipt){await request.post('/compute/queue',body);r=await request.post('/compute/reservations',body)}if(r.receipt){flow.value=await request.post('/compute/workflows',{reservationReceiptId:r.receipt.id});tab.value='workflows'}else waitReason.value=`暂不能创建流程：${r.reasonCode || '等待资源或核对既有分配'}`;await load()})
+async function tryReserve() {
+  if (missingBRecovery.value) return
+  waitReason.value = ''
+  const body = { nodeKey: runtime.value.nodeKey, requestId: selected.value.request.id }
+  const existing = await request.get('/compute/reservations', { params: { requestId: body.requestId } })
+  let result = { receipt: existing.list.find(row => ['PENDING', 'OCCUPIED'].includes(row.allocationStatus)) }
+  if (!result.receipt) {
+    await request.post('/compute/queue', body)
+    result = await request.post('/compute/reservations', body)
+  }
+  if (result.receipt) {
+    flow.value = await request.post('/compute/workflows', { reservationReceiptId: result.receipt.id })
+    tab.value = 'workflows'
+  } else {
+    waitReason.value = result.reasonCode || '等待资源或核对既有分配'
+  }
+  await load()
+}
+const reserve = () => guarded(tryReserve)
+const retryWithObservation = () => guarded(async () => {
+  if (missingBRecovery.value) return
+  await collectObservations()
+  await tryReserve()
+})
 const registerRecovery=()=>guarded(async()=>{const r=recovery.value;await request.post(`/compute/deployments/${r.deployment.id}/recovery-specs`,{revisionId:r.deployment.actual_revision_id,vramBytesPerGpu:r.vram*1073741824,gpuInterconnect:r.interconnect,harnessTeamId:r.harness,declaration:r.declaration.trim()});ElMessage.success('已追加恢复需求，旧记录与进行中流程保持原依据');await load()})
 const cancelRequest=()=>guarded(async()=>{await ElMessageBox.confirm('确认取消尚未执行的申请？','取消申请');await request.post(`/compute/requests/${selected.value.request.id}/cancel`);await load()})
 const retryJob=row=>guarded(async()=>{await request.post(`/compute/requests/${selected.value.request.id}/jobs/${row.id}/retry`);await load()})
 const flowAction=op=>guarded(async()=>{if(op!=='advance')await ElMessageBox.confirm('将请求退出，取得停止确认后才回收资源。是否继续？','确认退出');flow.value=await request.post(`/compute/workflows/${flow.value.id}/${op}`);await load()})
 const actionCall=op=>guarded(async()=>{action.value=await request.post(`/compute/execution-actions/${action.value.id}/${op}`);await load()})
 const initialize=()=>guarded(async()=>{await request.post(`/compute/simulator/nodes/${runtime.value.nodeKey}/initialize`,{});ElMessage.success('模拟节点已准备，重复初始化保留原状态')})
-const collect=()=>guarded(async()=>{await request.post(`/compute/simulator/nodes/${runtime.value.nodeKey}/observations`,{});ElMessage.success('已写入新观测；是否可用仍按生效规则检查');await load()})
+const collectObservations = () => request.post(`/compute/simulator/nodes/${runtime.value.nodeKey}/observations`, {})
+const collect=()=>guarded(async()=>{await collectObservations();ElMessage.success('已写入新观测；是否可用仍按生效规则检查');await load()})
 onMounted(()=>guarded(async()=>{runtime.value=await request.get('/compute/runtime');await load()}))
 </script>
 <style scoped>
