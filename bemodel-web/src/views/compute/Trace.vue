@@ -5,6 +5,10 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <template v-if="data">
       <el-descriptions :column="3" border><el-descriptions-item label="申请">#{{data.request.id}}</el-descriptions-item><el-descriptions-item label="申请员工 / 项目">{{data.request.employee_id}} / {{data.request.project_id}}</el-descriptions-item><el-descriptions-item label="卡数 / 状态">{{data.request.requested_gpu_count}} / {{data.request.status}}</el-descriptions-item></el-descriptions>
+      <el-card v-for="recovery in data.recoveries || []" :key="recovery.workflow_id" class="recovery-card">
+        <template #header>流程 #{{ recovery.workflow_id }} · 原模型恢复</template>
+        <RecoveryProgress :recovery="recovery" />
+      </el-card>
       <el-collapse>
         <el-collapse-item v-for="section in sections" :key="section.key" :title="`${section.title}（${data[section.key]?.length || 0}）`" :name="section.key">
           <el-table :data="data[section.key] || []" max-height="460"><el-table-column v-for="column in section.columns" :key="column" :prop="column" :label="column" min-width="140" show-overflow-tooltip /></el-table>
@@ -17,6 +21,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import request from '../../api/request'
+import RecoveryProgress from './RecoveryProgress.vue'
 const route=useRoute(),id=ref(Number(route.query.requestId)||undefined),data=ref(null),busy=ref(false),error=ref('')
 const sections=[
  {key:'jobs',title:'作业历史',columns:['id','status','effective_gpu_count','started_at','ended_at']},
@@ -35,4 +40,4 @@ const sections=[
 async function load(){if(!id.value)return;busy.value=true;error.value='';data.value=null;try{data.value=await request.get(`/compute/trace/requests/${id.value}`)}catch(e){error.value=e.message||'查询失败'}finally{busy.value=false}}
 onMounted(()=>{if(id.value)load()})
 </script>
-<style scoped>.toolbar { margin-top:20px; } .el-collapse { margin-top:18px; }</style>
+<style scoped>.toolbar { margin-top:20px; } .el-collapse, .recovery-card { margin-top:18px; }</style>

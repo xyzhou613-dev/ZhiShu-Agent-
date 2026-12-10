@@ -35,6 +35,55 @@ class ComputePreemptionDatabaseTest {
   assertThrows(Exception.class,()->f.j.update("UPDATE deployment_revision SET memory_bytes=1 WHERE id=2"));assertThrows(Exception.class,()->f.j.update("UPDATE deployment_recovery_spec SET vram_bytes_per_gpu=1 WHERE id=?",spec));requestStop(id);restored(id);assertEquals(spec,((Number)detail(id).get("restore_spec_id")).longValue());assertEquals(newer,f.j.queryForObject("SELECT current_revision_id FROM deployment WHERE id=2",Long.class));
   long job=((Number)detail(id).get("job_id")).longValue();assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM gpu_allocation WHERE job_id=?",Integer.class,job));f.wf.advance(id);assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='START_JOB'",Integer.class,id));
  }
+ @Test void recoveryHistorySeparatesTrafficAndNotificationAndPinsTheExactHold(){
+  long id=create(true);
+  long firstRequest=request;
+  long newer=ComputeReleaseBridge.insert(f.j,"""
+          INSERT INTO deployment_revision(deployment_id,version,image_ref,command_args,mounts,health_check,memory_bytes)
+          VALUES(2,2,'demo/new','[]','[]','{}',1024)
+          """);
+  f.j.update("UPDATE deployment SET current_revision_id=? WHERE id=2",newer);
+  requestStop(id);
+  reach(id,"RESTORED_NOTICE");
+  scenario(id,"TIMEOUT");
+  next(id,"RESTORED_NOTICE");
+
+  var trace=new ComputeTraceService(f.store);
+  var pending=f.json.valueToTree(trace.request(firstRequest)).path("recoveries").get(0);
+  assertEquals("RESTORED_NOTICE",pending.path("step").asText());
+  assertEquals("RESTORED",pending.path("recovery_state").asText());
+  assertEquals("B",pending.path("group_code").asText());
+  assertEquals(2,pending.path("original_deployment_id").asLong());
+  assertEquals(2,pending.path("restore_revision_id").asLong());
+  assertEquals(2,pending.path("restored_revision_id").asLong());
+  for(int i=0;i<4;i++){
+   var stage=pending.path("stages").get(i);
+   assertEquals("SUCCEEDED",stage.path("status").asText(),pending.toString());
+   assertTrue(stage.hasNonNull("occurred_at"),stage.toString());
+  }
+  assertEquals("UNKNOWN",pending.path("stages").get(4).path("status").asText());
+  long exactHold=pending.path("restored_hold_id").asLong();
+  assertTrue(exactHold>2);
+  long notice=lastAction(id,"NOTIFY");
+
+  restart();
+  restored(id);
+  f.actions.reconcile(notice);
+  f.wf.advance(id);
+  var completed=f.json.valueToTree(trace.request(firstRequest)).path("recoveries").get(0);
+  assertEquals("SUCCEEDED",completed.path("stages").get(4).path("status").asText());
+  assertEquals(exactHold,completed.path("restored_hold_id").asLong());
+  assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM resource_event WHERE event_type='WORKFLOW_RESTORE_HOLD_ESTABLISHED'",Integer.class));
+  assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM resource_event WHERE event_type='WORKFLOW_DEPLOYMENT_RESTORED'",Integer.class));
+
+  long next=create(true);
+  requestStop(next);
+  restored(next);
+  var history=f.json.valueToTree(trace.request(firstRequest));
+  assertEquals(exactHold,history.path("recoveries").get(0).path("restored_hold_id").asLong());
+  assertEquals(3,history.path("holds").size(),history.path("holds").toString());
+ }
+
  @Test void missingRequirementsBlockBeforeNotification(){assertThrows(BizException.class,()->create(false));assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));}
  @Test void failedNotificationCancelsWithoutDraining(){notifyFailure("FAILURE");}
  @Test void lostNotificationReceiptCancelsWithoutDraining(){notifyFailure("TIMEOUT");}

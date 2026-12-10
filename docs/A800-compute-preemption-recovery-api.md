@@ -101,6 +101,15 @@ revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订�
 
 定时推进开启后，现有调度器在 `next_run_at` 到期时领取流程。等待期间保留原部署的恢复责任，训练分配已回收。每次重评使用最新证据和队列，先检查当前同组队首，随后检查固定修订能否恢复。重复推进和服务重启沿用持久化租约、原操作编号及接续事务。
 
+## 原模型恢复记录
+
+`GET /api/compute/workflows/{id}` 增加 `recovery`，`GET /api/compute/trace/requests/{id}` 增加同一结构的 `recoveries[]`。仅有原部署恢复关系的流程包含该记录。
+
+- `original_deployment_id`、`group_id`、`original_hold_id` 关联原部署、原组与原持有。`restore_revision_id`、`restore_revision_version` 和 `restore_spec_id` 是本次固定依据。
+- `reserved_at` 来自恢复预留事件。`restore_reservation_workflow_id` 指向仍生效的恢复预留。`restored_hold_id`、`restored_revision_id`、`hold_started_at` 指向本流程实际建立的持有。新事件记录实际持有编号，旧事件按原组、原部署、固定修订和事件发生时的持有区间查询。
+- `stages` 按预留、启动原模型、健康检查、接回流量、恢复通知排列。每步展示结果和 UTC 记录时间，动作存在时返回动作编号、开始和完成时间及失败原因码。健康或接流量等成功结果还要求该阶段的回执字段明确确认。通知仍待核对时，已经接回的流量保留自己的确认结果。
+- `step`、`last_error` 和 `next_run_at` 可用于定位当前等待或失败步骤。追溯和工作台共用该记录。
+
 ## 取消、失败与重启
 
 | 情况 | 行为 |

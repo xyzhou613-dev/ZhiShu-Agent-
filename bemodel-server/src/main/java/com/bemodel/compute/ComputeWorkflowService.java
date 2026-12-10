@@ -2,6 +2,7 @@ package com.bemodel.compute;
 
 import com.bemodel.common.*;
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import java.time.*;
@@ -36,6 +37,7 @@ final class ComputeWorkflowService {
         var result=rows.getFirst();
         result.remove("lease_token");
         result.remove("notification_recipients");
+        if(result.get("original_deployment_id")!=null)result.put("recovery",ComputeRecoveryHistory.read(j,id));
         result.put("actions",j.queryForList("SELECT id,action_type,workflow_step,status,attempt_count,error_code FROM execution_action WHERE workflow_run_id=? ORDER BY id",id));
         if(result.get("last_closure_decision_id")!=null){
             var closure=j.queryForMap("""
@@ -124,7 +126,11 @@ final class ComputeWorkflowService {
     private boolean terminal(Map<String,Object>w){return List.of("COMPLETED","CANCELLED").contains(w.get("status"));}
     void transition(long id,String token,String step,String reason){store.transactions().executeWithoutResult(tx->{owned(id,token);move(id,step,reason);});}
     void move(long id,String step,String reason){store.jdbc().update("UPDATE workflow_run SET step=?,row_version=row_version+1,end_reason=COALESCE(?,end_reason),updated_at=? WHERE id=?",step,reason,utc(),id);}
-    void event(Map<String,Object>w,String type){store.jdbc().update("INSERT INTO resource_event(source,event_type,subject_kind,subject_id,causing_decision_id,occurred_at,impact_scope,payload) VALUES('COMPUTE_WORKFLOW',?,'JOB',?,?,?,'{}',?)",type,w.get("job_id"),w.get("decision_id"),utc(),json.createObjectNode().put("workflowId",n(w,"id")).toString());}
+    void event(Map<String,Object>w,String type){event(w,type,json.createObjectNode());}
+    void event(Map<String,Object>w,String type,ObjectNode payload){
+        store.jdbc().update("INSERT INTO resource_event(source,event_type,subject_kind,subject_id,causing_decision_id,occurred_at,impact_scope,payload) VALUES('COMPUTE_WORKFLOW',?,'JOB',?,?,?,'{}',?)",
+                type,w.get("job_id"),w.get("decision_id"),utc(),payload.put("workflowId",n(w,"id")).toString());
+    }
     private static long n(Map<String,Object>w,String key){return ((Number)w.get(key)).longValue();}
     private static LocalDateTime utc(){return LocalDateTime.ofInstant(Instant.now(),ZoneOffset.UTC);}
     private static Instant time(Object value){return ((LocalDateTime)value).toInstant(ZoneOffset.UTC);}

@@ -47,8 +47,6 @@
           <el-pagination :current-page="flowPage" :total="flowTotal" :page-size="20" layout="prev, pager, next" @current-change="changeFlowPage" />
           <el-card v-if="flow"><template #header>流程 #{{ flow.id }} · {{ label(flow.step) }}</template>
             <el-descriptions v-if="flow.original_deployment_id" :column="2" border>
-              <el-descriptions-item label="原部署 / 原卡组">部署 #{{ flow.original_deployment_id }} / {{ flow.group_code }}</el-descriptions-item>
-              <el-descriptions-item label="固定恢复依据">修订 #{{ flow.restore_revision_id }} · 需求登记 #{{ flow.restore_spec_id }}</el-descriptions-item>
               <el-descriptions-item label="恢复责任">{{ label(flow.recovery_state) }}</el-descriptions-item>
               <el-descriptions-item v-if="flow.continuation_of_workflow_id" label="前序流程"><el-button link type="primary" @click="selectWorkflow({id:flow.continuation_of_workflow_id})">#{{ flow.continuation_of_workflow_id }}</el-button></el-descriptions-item>
               <el-descriptions-item v-if="flow.closure" label="收尾决策">#{{ flow.closure.id }} · {{ label(flow.closure.outcome) }}（{{ flow.closure.reason_code }}）</el-descriptions-item>
@@ -59,6 +57,7 @@
                 {{ flow.closure.queue_head_request_id ? '申请 #' + flow.closure.queue_head_request_id + ' · ' : '' }}{{ flow.closure.queue_head_reason_code || flow.closure.queue_reason_code }}
               </el-descriptions-item>
             </el-descriptions>
+            <RecoveryProgress v-if="flow.recovery" :recovery="flow.recovery" />
             <el-descriptions :column="2" border><el-descriptions-item label="目标">{{ label(flow.desired_state) }}</el-descriptions-item><el-descriptions-item label="完成原因">{{ label(flow.end_reason) || '尚未完成' }}</el-descriptions-item><el-descriptions-item label="下次检查（UTC）">{{ flow.next_run_at || '无' }}</el-descriptions-item><el-descriptions-item label="最近异常">{{ flow.last_error || '无' }}</el-descriptions-item></el-descriptions>
             <div v-if="canWrite && !['COMPLETED','CANCELLED'].includes(flow.status)" class="toolbar"><el-button type="primary" @click="flowAction('advance')">推进或核对一步</el-button><el-button @click="flowAction('stop')">停止并回收</el-button><el-button type="danger" plain @click="flowAction('cancel')">取消并回收</el-button></div>
             <el-table :data="flow.actions" @row-click="selectAction" empty-text="尚未发送执行动作"><el-table-column prop="id" label="动作" /><el-table-column label="类型"><template #default="{ row }">{{ row.action_type === 'NOTIFY' && row.workflow_step === 'RESTORED_NOTICE' ? '恢复后通知' : label(row.action_type) }}</template></el-table-column><el-table-column label="回执状态"><template #default="{ row }">{{ label(row.status) }}</template></el-table-column><el-table-column prop="attempt_count" label="发送次数" /><el-table-column prop="error_code" label="原因码" /></el-table>
@@ -77,6 +76,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../api/request'
+import RecoveryProgress from './RecoveryProgress.vue'
 import { useUserStore } from '../../store/user'
 const user=useUserStore(), admin=computed(()=>user.user?.role==='ADMIN'),canWrite=computed(()=>['ADMIN','EDITOR'].includes(user.user?.role))
 const runtime=ref(null),busy=ref(false),error=ref(''),tab=ref(canWrite.value?'requests':'workflows'),requests=ref([]),queue=ref([]),workflows=ref([]),selected=ref(null),flow=ref(null),action=ref(null),waitReason=ref(''),requestPage=ref(1),requestTotal=ref(0),flowPage=ref(1),flowTotal=ref(0)
