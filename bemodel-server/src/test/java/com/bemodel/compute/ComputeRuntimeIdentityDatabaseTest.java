@@ -117,12 +117,16 @@ class ComputeRuntimeIdentityDatabaseTest {
     }
 
     @Test void confirmedExitClosesAssociationOnceAndNeverReleasesResources() {
+        // V20 会按设计取消旧样例预留；这里固定关闭关联前后的账本快照，验证关闭动作本身不释放资源。
+        var allocationBefore=db.business().queryForMap("SELECT status,closed_at,close_reason,activated_at FROM gpu_allocation WHERE id=1");
+        var jobBefore=db.business().queryForMap("SELECT status,ended_at FROM compute_job WHERE id=1");
         service.record(report("before",1,"RUNNING"));long id=instance(OLD);service.bind(id,bindBody(id));
         long binding=db.business().queryForObject("SELECT id FROM compute_runtime_binding",Long.class);
         assertThrows(BizException.class,()->service.close(binding,json.createObjectNode().put("observationId",observation(id))));
         service.record(report("exit",2,"EXITED"));var body=json.createObjectNode().put("observationId",observation(id));service.close(binding,body);service.close(binding,body);
         assertNotNull(db.business().queryForMap("SELECT ended_at FROM compute_runtime_binding WHERE id=?",binding).get("ended_at"));
-        assertEquals("PENDING",db.business().queryForObject("SELECT status FROM gpu_allocation WHERE id=1",String.class));
+        assertEquals(allocationBefore,db.business().queryForMap("SELECT status,closed_at,close_reason,activated_at FROM gpu_allocation WHERE id=1"));
+        assertEquals(jobBefore,db.business().queryForMap("SELECT status,ended_at FROM compute_job WHERE id=1"));
         assertEquals(3,db.business().queryForObject("SELECT COUNT(*) FROM hold_period WHERE ended_at IS NULL",Integer.class));
     }
 
