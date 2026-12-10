@@ -20,18 +20,17 @@ final class ComputePreemptionWorkflow {
  Map<String,Object> pin(Map<String,Object> receipt,Map<String,Object> allocation){var j=store.jdbc();
   String groupCode=(String)allocation.get("group_code");
   if(!ComputeResourceMath.supportsPreemptionTrainingSize(groupCode,n(allocation,"effective_gpu_count"))||receipt.get("restore_revision_id")==null)
-   throw new BizException("仅支持空闲 FLEX 单卡、B 组两卡或 A 组三至四卡训练抢占");
+   throw new BizException("仅支持空闲 FLEX 单卡、B 组一至两卡或 A 组三至四卡训练抢占");
   var holds=j.queryForList("SELECT h.*,d.preemptible,t.type_code FROM hold_period h JOIN deployment d ON d.id=h.deployment_id AND d.group_id=h.group_id JOIN compute_job b ON b.id=? JOIN task_type t ON t.id=b.task_type_id WHERE h.id=? AND h.group_id=? AND h.ended_at IS NULL FOR UPDATE",receipt.get("job_id"),allocation.get("current_hold_id"),receipt.get("group_id"));
   if(holds.size()!=1)throw new BizException("目标卡组的实际部署持有不存在");var hold=holds.getFirst();
   if(!bool(hold.get("preemptible"))||!"TRAINING".equals(hold.get("type_code"))||!Objects.equals(hold.get("deployment_revision_id"),receipt.get("restore_revision_id")))throw new BizException("抢占配置或实际持有修订与正式预留不一致");
-  var specs=j.queryForList("SELECT * FROM deployment_recovery_spec WHERE revision_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE",receipt.get("restore_revision_id"));if(specs.isEmpty())throw new BizException("MISSING_RESTORE_REQUIREMENTS：请先显式登记实际修订的恢复需求及 harness 团队");
-  var spec=specs.getFirst();if(!"NONE".equals(spec.get("gpu_interconnect")))throw new BizException("UNKNOWN_INTERCONNECT：未登记真实组互联能力，不能批准恢复");
-  long min=j.queryForObject("SELECT MIN(vram_bytes) FROM gpu_device WHERE group_id=?",Long.class,receipt.get("group_id"));if(n(spec,"vram_bytes_per_gpu")>min)throw new BizException("恢复显存需求不满足");
+  var recovery=ComputeRecoverySpecService.readiness(j,n(receipt,"restore_revision_id"),n(receipt,"group_id"));
+  if(recovery.reasonCode()!=null)throw new BizException(recovery.reasonCode()+"：请核对实际修订的恢复需求登记和整组能力");
   var recipients=j.queryForList("SELECT e.employee_code,t.team_code FROM deployment d JOIN employee e ON e.id=d.owner_employee_id JOIN team t ON t.id=e.team_id WHERE d.id=?",hold.get("deployment_id"));if(recipients.size()!=1)throw new BizException("部署通知责任人或团队缺失");
   var codes=new LinkedHashSet<String>();codes.add("employee:"+recipients.getFirst().get("employee_code"));codes.add("team:"+recipients.getFirst().get("team_code"));
   for(String code:j.queryForList("SELECT t.team_code FROM deployment d JOIN project_team p ON p.project_id=d.project_id JOIN team t ON t.id=p.team_id WHERE d.id=?",String.class,hold.get("deployment_id")))codes.add("team:"+code);
-  codes.add("team:"+j.queryForObject("SELECT team_code FROM team WHERE id=?",String.class,spec.get("harness_team_id")));
-  var result=new HashMap<String,Object>();result.put("deployment",hold.get("deployment_id"));result.put("hold",hold.get("id"));result.put("spec",spec.get("id"));result.put("recipients",json.valueToTree(codes).toString());return result;
+  codes.add("team:"+j.queryForObject("SELECT team_code FROM team WHERE id=?",String.class,recovery.harnessTeamId()));
+  var result=new HashMap<String,Object>();result.put("deployment",hold.get("deployment_id"));result.put("hold",hold.get("id"));result.put("spec",recovery.specId());result.put("recipients",json.valueToTree(codes).toString());return result;
  }
  void advance(ComputeWorkflowService wf,Map<String,Object>w,String token){long id=n(w,"id");String step=w.get("step").toString();
   if(Set.of("NOTIFY","DRAIN","WAIT_INFLIGHT","STOP","HANDOVER","CONTINUE_HANDOVER","RESTORE_CHECK","RESTORE","ABORT_HEALTH","HEALTH_CHECK","RESUME_TRAFFIC","ABORT_RESUME").contains(step))collect(w);

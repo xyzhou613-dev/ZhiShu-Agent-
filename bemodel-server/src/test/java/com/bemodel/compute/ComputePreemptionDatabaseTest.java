@@ -84,7 +84,16 @@ class ComputePreemptionDatabaseTest {
   assertEquals(3,history.path("holds").size(),history.path("holds").toString());
  }
 
- @Test void missingRequirementsBlockBeforeNotification(){assertThrows(BizException.class,()->create(false));assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));}
+ @Test void missingRequirementsBlockBeforeReservation(){
+  f.fresh();
+  long candidate=enqueueNext(1024,2);
+  var waiting=f.reservations.reserve(queueBody(candidate));
+  assertEquals("WAITING",waiting.outcome());
+  assertEquals("MISSING_RESTORE_REQUIREMENTS",waiting.reasonCode());
+  assertNull(waiting.receipt());
+  assertEquals(0,reservations(candidate));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));
+ }
  @Test void failedNotificationCancelsWithoutDraining(){notifyFailure("FAILURE");}
  @Test void lostNotificationReceiptCancelsWithoutDraining(){notifyFailure("TIMEOUT");}
  void notifyFailure(String mode){long id=create(true);scenario(id,mode);next(id,"DONE");assertEquals("CANCELLED",f.allocation(id));assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='DRAIN'",Integer.class,id));assertTrue(f.sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());}
@@ -128,9 +137,12 @@ class ComputePreemptionDatabaseTest {
  }
  @Test void unhealthyRestoredDeploymentNeverReceivesTraffic(){long id=create(true);requestStop(id);reach(id,"HEALTH_CHECK");var p=f.json.createObjectNode();p.putArray("deployments").addObject().put("id",2).put("healthy",false);f.sim.configure("a800-demo",p);next(id,"HEALTH_CHECK");assertFalse(f.sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());p.withArray("deployments").removeAll().addObject().put("id",2).put("healthy",true);f.sim.configure("a800-demo",p);f.actions.retry(lastAction(id,"HEALTH_CHECK"),"核对模拟HEALTH_CHECK回执后重试",1);restored(id);}
  long enqueueNext(long memory,int gpus){
+  return submitQueued(memory,gpus,1073741824);
+ }
+ long submitQueued(long memory,int gpus,long vram){
   var body=f.json.createObjectNode().put("employeeId",1).put("projectId",1).put("taskTypeId",1)
           .put("clientRequestKey",UUID.randomUUID().toString()).put("requestedGpuCount",gpus);
-  body.putObject("requestedResourceSpec").put("memoryBytes",memory).put("vramBytesPerGpu",1073741824).put("gpuInterconnect","NONE");
+  body.putObject("requestedResourceSpec").put("memoryBytes",memory).put("vramBytesPerGpu",vram).put("gpuInterconnect","NONE");
   body.putObject("launchSpec").put("imageRef","demo/next");
   long candidate=f.requests.submit(body).id();
   f.queue.enqueue(queueBody(candidate));
@@ -187,13 +199,14 @@ class ComputePreemptionDatabaseTest {
  void aGroupTransfersBetweenTrainingSizesAndRestoresPinnedRevision(int firstSize,int secondSize){
   f.fresh();
   long firstRequest=enqueueNext(1024,firstSize);
-  var reserved=f.reservations.reserve(queueBody(firstRequest));
-  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
-  var missing=assertThrows(BizException.class,()->f.wf.create(reserved.receipt().id()));
-  assertTrue(missing.getMessage().contains("MISSING_RESTORE_REQUIREMENTS"));
+  var waiting=f.reservations.reserve(queueBody(firstRequest));
+  assertEquals("MISSING_RESTORE_REQUIREMENTS",waiting.reasonCode());
+  assertNull(waiting.receipt());
   assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action",Integer.class));
 
   long spec=registerA(1L<<30);
+  var reserved=f.reservations.reserve(queueBody(firstRequest));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
   long first=((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
   assertEquals("A",detail(first).get("group_code"));
   assertEquals("PENDING",f.allocation(first));
@@ -281,6 +294,209 @@ class ComputePreemptionDatabaseTest {
   f.sim.configure("a800-demo",state);
   reach(id,"DONE");
   assertEquals("RESTORED",detail(id).get("recovery_state"));
+ }
+
+
+ @Test void singleCardWaitsForBReservationAndRunningTrainingThenReturnsToFlex(){
+  long flex=startFlexBlocker();
+  register(1L<<30);
+  long firstRequest=enqueueNext(1024,1);
+  assertEquals("B",f.queue.detail(firstRequest).targetGroupCode());
+  var reserved=f.reservations.reserve(queueBody(firstRequest));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
+  assertEquals(2L,reserved.receipt().groupId());
+  assertEquals(List.of(5L),allocationCards(reserved.receipt().allocationId()));
+
+  long queued=enqueueNext(1024,1);
+  var pendingWait=f.reservations.reserve(queueBody(queued));
+  assertEquals("WAITING",pendingWait.outcome());
+  assertEquals("QUEUE_CONFLICT",pendingWait.reasonCode());
+  assertEquals("B",pendingWait.queue().targetGroupCode());
+  assertNull(pendingWait.receipt());
+
+  long first=((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
+  assertEquals("NOTIFY",step(first));
+  assertEquals(2L,f.j.queryForObject("SELECT current_hold_id FROM gpu_group WHERE id=2",Long.class));
+  next(first,"DRAIN");
+  assertTrue(f.sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());
+  next(first,"WAIT_INFLIGHT");
+  assertFalse(f.sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());
+  reach(first,"HANDOVER");
+  assertEquals(2L,f.j.queryForObject("SELECT current_hold_id FROM gpu_group WHERE id=2",Long.class));
+  assertFalse(f.sim.state("a800-demo").path("deployments").path("2").path("running").asBoolean());
+  reach(first,"RUNNING");
+  assertBTraining(first,List.of(5L));
+
+  var runningWait=f.reservations.reserve(queueBody(queued));
+  assertEquals("GROUP_RECOVERY_OWED",runningWait.reasonCode());
+  assertEquals("B",runningWait.queue().targetGroupCode());
+  assertEquals(0,reservations(queued));
+
+  f.close(flex);
+  f.fresh();
+  f.queue.reevaluate("a800-demo");
+  assertEquals("FLEX",f.queue.detail(queued).targetGroupCode());
+  var rerouted=f.reservations.reserve(queueBody(queued));
+  assertEquals("RESERVED",rerouted.outcome(),rerouted.toString());
+  assertEquals(4L,rerouted.receipt().groupId());
+  long flexSuccessor=((Number)f.wf.create(rerouted.receipt().id()).get("id")).longValue();
+  assertEquals("HANDOVER",step(flexSuccessor));
+  assertNull(detail(flexSuccessor).get("original_deployment_id"));
+  assertBTraining(first,List.of(5L));
+  requestStop(first);
+  restored(first);
+  f.close(flexSuccessor);
+ }
+
+ @Test void unhealthyFlexFallsBackToBAndSkipsACardWithInsufficientVram(){
+  setGpuHealth(8,false);
+  f.j.update("UPDATE gpu_device SET vram_bytes=? WHERE id=5",32L<<30);
+  long candidate=submitQueued(1024,1,64L<<30);
+  var missing=f.reservations.reserve(queueBody(candidate));
+  assertEquals("MISSING_RESTORE_REQUIREMENTS",missing.reasonCode());
+  assertEquals("B",missing.queue().targetGroupCode());
+  assertNull(missing.receipt());
+  assertEquals(0,reservations(candidate));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM compute_job WHERE request_id=?",Integer.class,candidate));
+
+  register(64L<<30);
+  var insufficient=f.reservations.reserve(queueBody(candidate));
+  assertEquals("RESTORE_VRAM_INSUFFICIENT",insufficient.reasonCode());
+  assertNull(insufficient.receipt());
+  register(1L<<30);
+  var reserved=f.reservations.reserve(queueBody(candidate));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
+  assertEquals(List.of(6L),allocationCards(reserved.receipt().allocationId()));
+  long workflow=((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
+  reach(workflow,"RUNNING");
+  assertBTraining(workflow,List.of(6L));
+  requestStop(workflow);
+  restored(workflow);
+ }
+
+ @ParameterizedTest
+ @ValueSource(ints={1,2})
+ void singleCardBHandsOffToTheSameGroupAndRestoresBothCards(int nextSize){
+  long flex=startFlexBlocker();
+  long spec=register(1L<<30);
+  long first=createFromReservation(enqueueNext(1024,1));
+  reach(first,"RUNNING");
+  assertBTraining(first,List.of(5L));
+  long candidate=enqueueNext(1024,nextSize);
+  assertEquals("B",f.queue.detail(candidate).targetGroupCode());
+  assertEquals("GROUP_RECOVERY_OWED",f.reservations.reserve(queueBody(candidate)).reasonCode());
+
+  requestStop(first);
+  next(first,"DONE");
+  assertEquals("HANDOFF",closure(first).path("outcome").asText());
+  assertEquals(candidate,closure(first).path("next_request_id").asLong());
+  long second=successor(first);
+  assertEquals(first,((Number)detail(second).get("continuation_of_workflow_id")).longValue());
+  assertEquals(spec,((Number)detail(second).get("restore_spec_id")).longValue());
+  assertEquals(1,reservations(candidate));
+  var receipt=f.reservations.reserve(queueBody(candidate)).receipt();
+  assertEquals(2L,receipt.restoreRevisionId());
+  assertEquals(second,((Number)f.wf.create(receipt.id()).get("id")).longValue());
+  var used=nextSize==1?List.of(5L):List.of(5L,6L);
+  assertEquals(used,allocationCards(receipt.allocationId()));
+  assertEquals("PENDING",f.allocation(second));
+
+  long newer=ComputeReleaseBridge.insert(f.j,"""
+          INSERT INTO deployment_revision(deployment_id,version,image_ref,command_args,mounts,health_check,memory_bytes)
+          VALUES(2,2,'demo/model-b-new','[]','[]','{}',1024)
+          """);
+  f.j.update("UPDATE deployment SET current_revision_id=? WHERE id=2",newer);
+  restart();
+  reach(second,"RUNNING");
+  assertBTraining(second,used);
+  assertEquals(0,f.j.queryForObject("""
+          SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type IN ('NOTIFY','DRAIN','STOP')
+          """,Integer.class,second));
+
+  requestStop(second);
+  long badCard=nextSize==1?6:5;
+  setGpuHealth(badCard,false);
+  next(second,"RESTORE_CHECK");
+  assertEquals("RECOVERY_UNHEALTHY",closure(second).path("reason_code").asText());
+  assertEquals("WAITING",detail(second).get("recovery_state"));
+  assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='RESTORE'",Integer.class,second));
+
+  setGpuHealth(badCard,true);
+  reach(second,"HEALTH_CHECK");
+  var model=f.sim.state("a800-demo").path("deployments").path("2");
+  assertEquals(2L,model.path("revisionId").asLong());
+  assertEquals(Set.of(5L,6L),gpuIds(model));
+  assertFalse(model.path("acceptingTraffic").asBoolean());
+  restored(second);
+  assertEquals(newer,f.j.queryForObject("SELECT current_revision_id FROM deployment WHERE id=2",Long.class));
+  f.close(flex);
+ }
+
+ @Test void closureReevaluatesASingleCardHeadWhenFlexBecomesAvailable(){
+  long flex=startFlexBlocker();
+  register(1L<<30);
+  long first=createFromReservation(enqueueNext(1024,1));
+  reach(first,"RUNNING");
+  long candidate=enqueueNext(1024,1);
+  assertEquals("B",f.queue.detail(candidate).targetGroupCode());
+  requestStop(first);
+  f.close(flex);
+  next(first,"RESTORE");
+  assertEquals("RESTORE",closure(first).path("outcome").asText());
+  assertEquals("TARGET_CHANGED",closure(first).path("queue_reason_code").asText());
+  assertEquals("FLEX",f.queue.detail(candidate).targetGroupCode());
+  assertEquals(0,reservations(candidate));
+  restored(first);
+ }
+
+ private long startFlexBlocker(){
+  long flex=f.create();
+  assertEquals("FLEX",detail(flex).get("group_code"));
+  assertEquals("HANDOVER",step(flex));
+  assertNull(detail(flex).get("original_deployment_id"));
+  reach(flex,"RUNNING");
+  return flex;
+ }
+
+ private long createFromReservation(long candidate){
+  var reserved=f.reservations.reserve(queueBody(candidate));
+  assertEquals("RESERVED",reserved.outcome(),reserved.toString());
+  return ((Number)f.wf.create(reserved.receipt().id()).get("id")).longValue();
+ }
+
+ private List<Long> allocationCards(long allocation){
+  return f.j.queryForList("SELECT gpu_id FROM allocation_gpu WHERE allocation_id=? ORDER BY gpu_id",Long.class,allocation);
+ }
+
+ private void assertBTraining(long workflow,List<Long> used){
+  long job=((Number)detail(workflow).get("job_id")).longValue();
+  assertEquals("OCCUPIED",f.allocation(workflow));
+  long allocation=f.j.queryForObject("SELECT id FROM gpu_allocation WHERE job_id=?",Long.class,job);
+  assertEquals(used,allocationCards(allocation));
+  var group=new ComputeGroupQuery(f.store).groups("a800-demo",java.time.Instant.now()).stream()
+          .filter(g->"B".equals(g.code())).findFirst().orElseThrow();
+  assertEquals(new ComputeGroupQuery.Holder("ALLOCATION",allocation,null),group.holder());
+  assertFalse(group.directlyAllocatable());
+  var simulated=f.sim.state("a800-demo");
+  assertEquals(new HashSet<>(used),gpuIds(simulated.path("jobs").path(Long.toString(job))));
+  if(used.size()==1){
+   long retained=used.getFirst()==5?6:5;
+   assertEquals(List.of("GPU-DEMO-"+(retained-1)),group.holderUsage().retainedGpuUuids());
+   assertTrue(simulated.path("gpus").path(Long.toString(retained)).path("owner").isNull());
+  }
+ }
+
+ private Set<Long> gpuIds(com.fasterxml.jackson.databind.JsonNode resource){
+  var ids=new HashSet<Long>();
+  resource.path("gpuIds").forEach(gpu->ids.add(gpu.asLong()));
+  return ids;
+ }
+
+ private void setGpuHealth(long card,boolean healthy){
+  var patch=f.json.createObjectNode();
+  patch.putArray("gpus").addObject().put("id",card).put("healthy",healthy);
+  f.sim.configure("a800-demo",patch);
+  f.fresh();
  }
 
  private long registerA(long vram){

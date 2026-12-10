@@ -80,9 +80,10 @@ final class ComputeReservationService {
         queue.refreshLocked(nodeKey,nodeId,rules,asOf);entry=queue.detail(requestId);
         if(entry.targetGroupId()==null)return waiting(requestId,"QUEUE_NO_TARGET",null);
         long groupId=entry.targetGroupId();
-        if(j.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='compute_restore_reservation'",Integer.class)>0 && j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE group_id=?",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RESTORING",null);
-        if(j.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='deployment_recovery_spec'",Integer.class)>0 && j.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE group_id=? AND original_deployment_id IS NOT NULL AND status NOT IN ('COMPLETED','CANCELLED') AND recovery_state NOT IN ('RESTORED','NOT_REQUIRED')",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RECOVERY_OWED",null);
-        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts(nodeId,groupId,requestId),null);
+        boolean recoverySupported=j.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='compute_restore_reservation'",Integer.class)>0;
+        if(recoverySupported && j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE group_id=?",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RESTORING",null);
+        if(recoverySupported && j.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE group_id=? AND original_deployment_id IS NOT NULL AND status NOT IN ('COMPLETED','CANCELLED') AND recovery_state NOT IN ('RESTORED','NOT_REQUIRED')",Integer.class,groupId)>0)return waiting(requestId,"GROUP_RECOVERY_OWED",null);
+        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts(nodeId,groupId,requestId),null,recoverySupported);
     }
 
     // Called only by the recovery owner in its resource transaction, after refreshing the node queue.
@@ -98,7 +99,7 @@ final class ComputeReservationService {
         if(jobId!=null&&(!"PENDING".equals(jobs.getFirst().get("status"))||
                 j.queryForObject("SELECT COUNT(*) FROM gpu_allocation WHERE job_id=?",Integer.class,jobId)>0))
             return waiting(requestId,"NEEDS_PENDING_JOB",null);
-        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts,handoff);
+        return reserveHeadLocked(body,entry,jobId,rules,asOf,headFacts,handoff,true);
     }
 
     JsonNode headFacts(long nodeId,long groupId,long requestId){
@@ -114,7 +115,7 @@ final class ComputeReservationService {
     }
 
     private Outcome reserveHeadLocked(JsonNode body,ComputeQueueService.Entry entry,Long jobId,ComputeRuleRunner.Snapshot rules,
-                                      Instant asOf,JsonNode headFacts,Handoff handoff){
+                                      Instant asOf,JsonNode headFacts,Handoff handoff,boolean recoverySupported){
         var j=store.jdbc();
         long requestId=entry.requestId(),nodeId=entry.nodeId(),groupId=entry.targetGroupId();
         var head=evaluate(rules,"R-12",headFacts);
@@ -143,14 +144,18 @@ final class ComputeReservationService {
         for(var c:projected.checks())projectedChecks.add(new ComputeCapacityProjector.Check(rules.rules().stream().filter(r->r.ruleVersionId()==c.ruleVersionId()).findFirst().orElseThrow(),Status.valueOf(c.result()),c.reasonCode(),c.facts(),c.output()));
         var admissionFacts=ComputeEvidenceAdmission.facts(captured,json);
         var ledger=captured.evidence().getFirst().values();
+        var training=ledger.path("activeJob").isObject()?ledger.path("activeJob"):ledger.path("request");
+        String groupCode=(String)group.get("group_code");
+        long gpuCount=projected.output().path("gpuCount").asLong();
+        if(restoreRevision==null && !ComputeResourceMath.supportsDirectWorkflow(groupCode,gpuCount))
+            return waiting(requestId,"UNSUPPORTED_DIRECT_WORKFLOW_TARGET",projected.run().id());
+        if(restoreRevision!=null && (!"TRAINING".equals(training.path("type_code").asText())
+                || !ComputeResourceMath.supportsPreemptionTrainingSize(groupCode,gpuCount))){
+            String reason=handoff==null?"QUEUE_NOT_PREEMPTIBLE":"A".equals(groupCode)
+                    ?"HANDOFF_REQUIRES_THREE_OR_FOUR_CARD_TRAINING":"HANDOFF_REQUIRES_ONE_OR_TWO_CARD_TRAINING";
+            return waiting(requestId,reason,projected.run().id());
+        }
         if(handoff!=null){
-            var spec=ledger.path("activeJob").isObject()?ledger.path("activeJob"):ledger.path("request");
-            String groupCode=(String)group.get("group_code");
-            long gpuCount=projected.output().path("gpuCount").asLong();
-            if(!"TRAINING".equals(spec.path("type_code").asText())||!ComputeResourceMath.supportsPreemptionTrainingSize(groupCode,gpuCount)){
-                String reason="A".equals(groupCode)?"HANDOFF_REQUIRES_THREE_OR_FOUR_CARD_TRAINING":"HANDOFF_REQUIRES_TWO_CARD_TRAINING";
-                return waiting(requestId,reason,projected.run().id());
-            }
             for(String code:List.of("R-02","R-03","R-14")){
                 var check=projected.check(code);
                 if(!"PASS".equals(check.result()))return waiting(requestId,check.reasonCode(),projected.run().id());
@@ -164,6 +169,10 @@ final class ComputeReservationService {
         if(specCheck.result()!=Status.PASS)return waiting(requestId,specCheck.reasonCode(),projected.run().id());
         for(var check:projectedChecks)if(check.result()==Status.ERROR||check.result()==Status.FAIL)return waiting(requestId,check.reasonCode(),projected.run().id());
         if(handoff!=null&&!projected.deploymentStopped(restoreRevision))return waiting(requestId,"ORIGINAL_DEPLOYMENT_NOT_STOPPED",projected.run().id());
+        if(handoff==null && restoreRevision!=null && recoverySupported){
+            var recovery=ComputeRecoverySpecService.readiness(j,restoreRevision,groupId);
+            if(recovery.reasonCode()!=null)return waiting(requestId,recovery.reasonCode(),projected.run().id());
+        }
         if(holds.isEmpty())for(var evidence:captured.evidence())if(evidence.observationId()!=null&&"GPU".equals(evidence.values().path("subjectKind").asText())
                 && evidence.values().path("occupied").asBoolean() && ledger.path("cards").findValues("id").stream().anyMatch(id->id.asLong()==evidence.values().path("subjectId").asLong())){
             boolean inGroup=false;for(JsonNode c:ledger.path("cards"))if(c.path("id").asLong()==evidence.values().path("subjectId").asLong()&&c.path("group_id").asLong()==groupId)inGroup=true;

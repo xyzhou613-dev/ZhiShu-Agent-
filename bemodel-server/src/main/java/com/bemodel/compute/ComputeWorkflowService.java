@@ -25,7 +25,8 @@ final class ComputeWorkflowService {
         var old=j.queryForList("SELECT id FROM workflow_run WHERE managed=TRUE AND job_id=?",receipt.get("job_id"));if(!old.isEmpty())return detail(n(old.getFirst(),"id"));
         var a=j.queryForMap("SELECT a.*,b.effective_gpu_count,g.group_code,g.current_hold_id FROM gpu_allocation a JOIN compute_job b ON b.id=a.job_id JOIN gpu_group g ON g.id=a.group_id WHERE a.id=? FOR UPDATE",receipt.get("allocation_id"));
         if(!"PENDING".equals(a.get("status")))throw new BizException("分配不再待生效");
-        boolean flex=n(a,"effective_gpu_count")==1&&"FLEX".equals(a.get("group_code"))&&a.get("current_hold_id")==null&&receipt.get("restore_revision_id")==null;
+        boolean flex=ComputeResourceMath.supportsDirectWorkflow((String)a.get("group_code"),n(a,"effective_gpu_count"))
+                &&a.get("current_hold_id")==null&&receipt.get("restore_revision_id")==null;
         Map<String,Object> pinned=null;if(!flex){if(preemption==null)throw new BizException("抢占模块不可用");pinned=preemption.pin(receipt,a);}
         long id=ComputeReleaseBridge.insert(j,"INSERT INTO workflow_run(request_id,decision_id,group_id,job_id,step,managed,next_run_at) VALUES(?,?,?,?,?,TRUE,?)",receipt.get("request_id"),receipt.get("submission_decision_id"),receipt.get("group_id"),receipt.get("job_id"),flex?"HANDOVER":"NOTIFY",utc());
         if(pinned!=null)j.update("UPDATE workflow_run SET original_deployment_id=?,original_hold_id=?,restore_revision_id=?,restore_spec_id=?,notification_recipients=?,recovery_state='OWED' WHERE id=?",pinned.get("deployment"),pinned.get("hold"),receipt.get("restore_revision_id"),pinned.get("spec"),pinned.get("recipients"),id);return detail(id);
