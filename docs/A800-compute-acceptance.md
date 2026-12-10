@@ -404,3 +404,11 @@ mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeWorkf
 本轮接口字段、请求示例和页面复验方式见 [抢占与恢复接口](A800-compute-preemption-recovery-api.md)、[执行动作接口](A800-compute-execution-action-api.md) 和 [追溯与告警接口](A800-compute-governance-trace-alert-api.md)。
 
 实机验证未运行。待现场验证的是 A800 上的真实停服与训练退出回执、原模型启动和健康、接回真实流量及真实通知，以及执行器在超时、服务重启、重复请求下的同编号核对和幂等效果。此次验收未连接真实设备或共享业务库。
+
+## M-08 测试夹具回归修正（2026-12-10）
+
+- 背景：V20“撤销旧样例预留”生效后，旧样例申请 #1 的 `gpu_allocation` 由 PENDING 变为 CANCELLED。这是 V20 的预期行为，但 `ComputeRuntimeIdentityDatabaseTest.confirmedExitClosesAssociationOnceAndNeverReleasesResources` 仍断言该分配为 PENDING，导致最新代码的全量回归出现 1 项失败（225 项中 224 通过）。
+- 修正：只改测试夹具，不改业务代码和迁移。关闭实例关联前先读取 `gpu_allocation`（status、closed_at、close_reason、activated_at）和 `compute_job`（status、ended_at）快照，关闭并重复关闭后断言两者均未变化，同时保留“未结束持有仍为 3 条”的断言；用例语义仍是“关闭容器关联不释放资源”，不再依赖旧样例预留的初始状态。
+- 验证：`ComputeRuntimeIdentityDatabaseTest` 8 项定向通过；随后全量 `Compute*Test` 共 55 个测试类、225 项全部通过，失败、错误、跳过均为 0，同一次 Maven `BUILD SUCCESS`。日志在本机 `.local/m08-fix-target.log`、`.local/m08-fix-full.log`。
+- 本次只涉及测试与文档，没有前端改动，没有新增或修改迁移；测试使用本机 13317 随机 `m01_test_*` 库并已正常清理，未访问共享库。共享库的 V18/V19/V20 在 2026-12-10 的接入核对中已完成修复并验证（52 张业务表）。
+- N-16 节点观测接收、A 组三/四卡抢占和 V20 清理三个提交的验收记录仍由提交人补充；本次不代为填写其验收结论。
