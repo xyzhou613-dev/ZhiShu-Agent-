@@ -65,17 +65,17 @@ class ComputeSimulatorDatabaseTest {
         assertEquals("SUCCEEDED",manager.reconcile(a.id()).status());var op=sim.operation(a.operationKey());assertEquals(1,((Number)op.get("send_count")).intValue());assertEquals(1,((Number)op.get("effect_count")).intValue());assertEquals(2,manager.get(a.id()).reconcileCount());
     }
     @Test void lostReceiptRequiresQueryAndSafeRetryRequiresANewManagerAttempt(){
-        var timeout=prepare("NOTIFY");scenario(timeout.operationKey(),"TIMEOUT",0);assertEquals("UNKNOWN",actions.dispatch(timeout.id()).status());assertThrows(BizException.class,()->actions.retry(timeout.id()));assertEquals(1,((Number)sim.operation(timeout.operationKey()).get("effect_count")).intValue());assertEquals("SUCCEEDED",actions.reconcile(timeout.id()).status());
-        var failed=prepare("NOTIFY");scenario(failed.operationKey(),"FAILURE",0);assertEquals("FAILED",actions.dispatch(failed.id()).status());assertThrows(BizException.class,()->actions.retry(failed.id()));
+        var timeout=prepare("NOTIFY");scenario(timeout.operationKey(),"TIMEOUT",0);assertEquals("UNKNOWN",actions.dispatch(timeout.id()).status());assertThrows(BizException.class,()->actions.retry(timeout.id(),"核对后测试重试",1));assertEquals(1,((Number)sim.operation(timeout.operationKey()).get("effect_count")).intValue());assertEquals("SUCCEEDED",actions.reconcile(timeout.id()).status());
+        var failed=prepare("NOTIFY");scenario(failed.operationKey(),"FAILURE",0);assertEquals("FAILED",actions.dispatch(failed.id()).status());assertThrows(BizException.class,()->actions.retry(failed.id(),"核对后测试重试",1));
         var retried=prepare("NOTIFY");scenario(retried.operationKey(),"FAIL_THEN_SUCCESS",0);assertEquals("FAILED",actions.dispatch(retried.id()).status());
         assertEquals(State.FAILED,adapter.execute(command(retried),Duration.ofSeconds(30)).state());assertEquals(1,((Number)sim.operation(retried.operationKey()).get("attempt_count")).intValue());
-        assertEquals("SUCCEEDED",actions.retry(retried.id()).status());var op=sim.operation(retried.operationKey());assertEquals(2,((Number)op.get("attempt_count")).intValue());assertEquals(1,((Number)op.get("effect_count")).intValue());
+        assertEquals("SUCCEEDED",actions.retry(retried.id(),"核对后测试重试",1).status());var op=sim.operation(retried.operationKey());assertEquals(2,((Number)op.get("attempt_count")).intValue());assertEquals(1,((Number)op.get("effect_count")).intValue());
     }
     @Test void stopRequiresDrainingAndZeroInflightButDoesNotChangeBusinessOwnership(){
         var busy=json.createObjectNode();busy.putArray("deployments").addObject().put("id",2).put("inFlightRequests",3);sim.configure("a800-demo",busy);
         assertEquals("SUCCEEDED",run("DRAIN").status());var stop=prepare("STOP");assertEquals("FAILED",actions.dispatch(stop.id()).status());assertTrue(sim.state("a800-demo").path("deployments").path("2").path("running").asBoolean());
         var patch=json.createObjectNode();patch.putArray("deployments").addObject().put("id",2).put("inFlightRequests",0);sim.configure("a800-demo",patch);
-        assertEquals("SUCCEEDED",actions.retry(stop.id()).status());assertTrue(sim.state("a800-demo").path("gpus").path("5").path("owner").isNull());
+        assertEquals("SUCCEEDED",actions.retry(stop.id(),"核对后测试重试",1).status());assertTrue(sim.state("a800-demo").path("gpus").path("5").path("owner").isNull());
         assertFalse(sim.initialize("a800-demo").path("deployments").path("2").path("running").asBoolean());
         assertEquals(2,j.queryForObject("SELECT current_hold_id FROM gpu_group WHERE id=2",Long.class));assertEquals("PENDING",j.queryForObject("SELECT status FROM gpu_allocation WHERE id=1",String.class));assertEquals(1,j.queryForObject("SELECT COUNT(*) FROM hold_period WHERE id=2 AND ended_at IS NULL",Integer.class));
     }
@@ -84,16 +84,16 @@ class ComputeSimulatorDatabaseTest {
         var restored=run("RESTORE");assertEquals("SUCCEEDED",restored.status());assertEquals(2,restored.receipt().path("restoreRevisionId").asLong());assertFalse(sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());
         var patch=json.createObjectNode();patch.putArray("gpus").addObject().put("id",5).put("healthy",false);sim.configure("a800-demo",patch);
         assertEquals("FAILED",run("HEALTH_CHECK").status());var resume=prepare("RESUME_TRAFFIC");assertEquals("FAILED",actions.dispatch(resume.id()).status());
-        patch.withArray("gpus").removeAll().addObject().put("id",5).put("healthy",true);sim.configure("a800-demo",patch);assertEquals("SUCCEEDED",actions.retry(resume.id()).status());assertTrue(sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());
+        patch.withArray("gpus").removeAll().addObject().put("id",5).put("healthy",true);sim.configure("a800-demo",patch);assertEquals("SUCCEEDED",actions.retry(resume.id(),"核对后测试重试",1).status());assertTrue(sim.state("a800-demo").path("deployments").path("2").path("acceptingTraffic").asBoolean());
     }
     @Test void jobCannotStartBeforeActualHandoverAndStoppingOnlyReleasesSimulatedGpu(){
         String key=key();j.update("INSERT INTO compute_request(employee_id,project_id,task_type_id,client_request_key,request_fingerprint,requested_gpu_count,requested_resource_spec,launch_spec) VALUES(1,1,1,?,?,1,'{}','{}')",key,"a".repeat(64));long request=j.queryForObject("SELECT id FROM compute_request WHERE client_request_key=?",Long.class,key);
         long job=ComputeReleaseBridge.insert(j,"INSERT INTO compute_job(request_id,task_type_id,effective_gpu_count,effective_resource_spec) VALUES(?,1,1,'{}')",request);long allocation=ComputeReleaseBridge.insert(j,"INSERT INTO gpu_allocation(job_id,group_id,memory_bytes) VALUES(?,4,1024)",job);long flow=flow(request,job,4,null);
         var a=actions.prepare(new ComputeActionService.Intent(flow,"START_JOB","JOB",job,key(),json.createObjectNode()));assertEquals("FAILED",actions.dispatch(a.id()).status());assertEquals("SIMULATED_HANDOVER_REQUIRED",actions.get(a.id()).errorCode());
         j.update("INSERT INTO allocation_gpu VALUES(?,8)",allocation);j.update("UPDATE gpu_allocation SET status='OCCUPIED',activated_at=UTC_TIMESTAMP(6) WHERE id=?",allocation);
-        assertEquals("FAILED",actions.retry(a.id()).status());assertEquals("SIMULATED_HANDOVER_REQUIRED",actions.get(a.id()).errorCode());
+        assertEquals("FAILED",actions.retry(a.id(),"核对后测试重试",1).status());assertEquals("SIMULATED_HANDOVER_REQUIRED",actions.get(a.id()).errorCode());
         long hold=ComputeReleaseBridge.insert(j,"INSERT INTO hold_period(group_id,allocation_id,started_at) VALUES(4,?,UTC_TIMESTAMP(6))",allocation);j.update("UPDATE gpu_group SET current_hold_id=? WHERE id=4",hold);
-        assertEquals("SUCCEEDED",actions.retry(a.id()).status());assertEquals("JOB:"+job,sim.state("a800-demo").path("gpus").path("8").path("owner").asText());
+        assertEquals("SUCCEEDED",actions.retry(a.id(),"修正前置条件后再次重试",2).status());assertEquals("JOB:"+job,sim.state("a800-demo").path("gpus").path("8").path("owner").asText());
         var stop=actions.prepare(new ComputeActionService.Intent(flow,"STOP_JOB","JOB",job,key(),json.createObjectNode()));assertEquals("SUCCEEDED",actions.dispatch(stop.id()).status());assertTrue(sim.state("a800-demo").path("gpus").path("8").path("owner").isNull());assertEquals("OCCUPIED",j.queryForObject("SELECT status FROM gpu_allocation WHERE id=?",String.class,allocation));
     }
     @Test void observationFailuresAreExplicitAndBatchFailureRollsBackWithoutPublishingEvents(){
@@ -111,7 +111,7 @@ class ComputeSimulatorDatabaseTest {
     @Test void failedEffectPersistenceRollsBackAndCanBeSafelyReconciledAsNotAccepted(){
         var a=prepare("NOTIFY");j.execute("CREATE TRIGGER test_sim_result_failure BEFORE INSERT ON resource_event FOR EACH ROW BEGIN IF NEW.source='A800_SIMULATOR_V1' AND NEW.action_id="+a.id()+" THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test'; END IF; END");
         try{assertEquals("UNKNOWN",actions.dispatch(a.id()).status());}finally{j.execute("DROP TRIGGER test_sim_result_failure");}
-        assertThrows(BizException.class,()->sim.operation(a.operationKey()));assertEquals("FAILED",actions.reconcile(a.id()).status());assertTrue(actions.get(a.id()).retryAllowed());assertEquals("SUCCEEDED",actions.retry(a.id()).status());assertEquals(1,((Number)sim.operation(a.operationKey()).get("effect_count")).intValue());
+        assertThrows(BizException.class,()->sim.operation(a.operationKey()));assertEquals("FAILED",actions.reconcile(a.id()).status());assertTrue(actions.get(a.id()).retryAllowed());assertEquals("SUCCEEDED",actions.retry(a.id(),"核对后测试重试",1).status());assertEquals(1,((Number)sim.operation(a.operationKey()).get("effect_count")).intValue());
     }
     @Test void capacityBlocksStartingButCannotPreventNotificationOrStopping(){
         long capacity=j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);

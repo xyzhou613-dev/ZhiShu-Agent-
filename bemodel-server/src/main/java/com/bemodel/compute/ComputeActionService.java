@@ -31,7 +31,8 @@ public class ComputeActionService {
                          String executorKey, boolean retryAllowed, Instant leaseUntil, Instant startedAt,
                          Instant finishedAt, JsonNode input, JsonNode receipt, String errorCode,
                          String createdBy, Instant createdAt, Instant updatedAt, String workflowStep, Long workflowVersion) {}
-    record Detail(Action action, List<Map<String,Object>> events) {}
+    record Detail(Action action, List<Map<String,Object>> events, List<Map<String,Object>> manualRetries) {}
+    private record Retry(String reason, int expectedAttemptCount) {}
     private record Claim(Action action, String token, ComputeActionExecutor executor, boolean query) {}
     private static final Set<String> TYPES = Set.of("NOTIFY", "DRAIN", "STOP", "HANDOVER", "START_JOB",
             "STOP_JOB", "FINALIZE", "RESTORE", "HEALTH_CHECK", "RESUME_TRAFFIC");
@@ -82,11 +83,15 @@ public class ComputeActionService {
     }
 
     /** Initial send is deliberately unavailable as an HTTP endpoint. N-11 supplies trusted gates. */
-    public Action dispatch(long id) { return call(id,false,false); }
-    public Action reconcile(long id) { return call(id,true,false); }
-    public Action retry(long id) { return call(id,false,true); }
+    public Action dispatch(long id) { return call(id,false,null); }
+    public Action reconcile(long id) { return call(id,true,null); }
+    public Action retry(long id, String reason, int expectedAttemptCount) {
+        if (reason==null || reason.isBlank() || reason.strip().length()>512 || expectedAttemptCount<1)
+            throw new BizException("请填写 1～512 字符的重试原因和当前发送次数");
+        return call(id,false,new Retry(reason.strip(),expectedAttemptCount));
+    }
 
-    private Action call(long id, boolean query, boolean retry) {
+    private Action call(long id, boolean query, Retry retry) {
         if (TransactionSynchronizationManager.isActualTransactionActive())
             throw new BizException("执行器调用必须在业务事务提交后进行");
         Claim claim=store.transactions().execute(tx -> claim(id,query,retry));
@@ -108,16 +113,21 @@ public class ComputeActionService {
         return store.transactions().execute(tx -> finish(claim,result));
     }
 
-    private Claim claim(long id,boolean query,boolean retry) {
+    private Claim claim(long id,boolean query,Retry retry) {
         var j=store.jdbc(); var identity=get(id);
         // Match prepare's workflow -> action order; never acquire these in reverse.
         var flow=j.queryForMap("SELECT * FROM workflow_run WHERE id=? FOR UPDATE",identity.workflowId());
         var a=locked(id); Instant now=Instant.now();
+        if (retry!=null && retry.expectedAttemptCount()!=a.attemptCount()) {
+            // A previously claimed retry may already have failed again or been reconciled after a restart.
+            if (retry.expectedAttemptCount()<a.attemptCount()) return null;
+            throw new BizException("发送次数已变化，请刷新动作后再处理");
+        }
         if (List.of("SUCCEEDED","COMPENSATED").contains(a.status())) return null;
         if ("RUNNING".equals(a.status()) && a.leaseUntil()!=null && a.leaseUntil().isAfter(now)) return null;
         if (query) {
             if (!List.of("RUNNING","UNKNOWN").contains(a.status())) throw new BizException("仅运行超时或结果未知的动作需要核对");
-        } else if (retry) {
+        } else if (retry!=null) {
             if (!"FAILED".equals(a.status()) || !a.retryAllowed()) throw new BizException("仅执行器确认失败且允许安全重试的动作可重试；未知结果请先核对");
         } else if (!"PENDING".equals(a.status())) {
             throw new BizException("动作已经发送；请查询原结果或使用重试入口");
@@ -136,8 +146,10 @@ public class ComputeActionService {
                     attempt_count=attempt_count+?,reconcile_count=reconcile_count+?,started_at=COALESCE(started_at,?),
                     finished_at=NULL,updated_at=? WHERE id=?
                 """,candidates.getFirst().key(),token,utc(now.plus(timeout).plusSeconds(5)),query?0:1,query?1:0,utc(now),utc(now),id);
-        var current=get(id);event(current,query?"ACTION_QUERY_STARTED":retry?"ACTION_RETRY_STARTED":"ACTION_SEND_STARTED",
-                json.createObjectNode().put("claimToken",token).put("attemptCount",current.attemptCount()).put("actor",actor()));
+        var current=get(id);
+        var payload=json.createObjectNode().put("claimToken",token).put("attemptCount",current.attemptCount()).put("actor",actor());
+        if(retry!=null)payload.put("reason",retry.reason()).put("operationKey",a.operationKey());
+        event(current,query?"ACTION_QUERY_STARTED":retry!=null?"ACTION_RETRY_STARTED":"ACTION_SEND_STARTED",payload);
         return new Claim(current,token,candidates.getFirst(),query);
     }
 
@@ -167,7 +179,29 @@ public class ComputeActionService {
     }
     Detail detail(long id) {
         var a=get(id);var events=store.jdbc().queryForList("SELECT id,event_type,occurred_at,payload FROM resource_event WHERE action_id=? ORDER BY id",id);
-        events.forEach(e->e.put("payload",read(e.get("payload").toString())));return new Detail(a,events);
+        events.forEach(e->e.put("payload",read(e.get("payload").toString())));
+        return new Detail(a,events,retryHistory(store.jdbc(),id,null));
+    }
+
+    static List<Map<String,Object>> retryHistory(JdbcTemplate jdbc, Long actionId, Long requestId) {
+        String scope=actionId!=null?"a.id=?":"w.request_id=?";
+        return jdbc.queryForList("""
+                SELECT started.id,a.id AS action_id,w.id AS workflow_id,a.idempotency_key AS operation_key,
+                       JSON_UNQUOTE(JSON_EXTRACT(started.payload,'$.actor')) AS actor,
+                       JSON_UNQUOTE(JSON_EXTRACT(started.payload,'$.reason')) AS reason,
+                       CAST(JSON_UNQUOTE(JSON_EXTRACT(started.payload,'$.attemptCount')) AS UNSIGNED) AS attempt_count,
+                       started.occurred_at AS started_at,result.occurred_at AS result_at,
+                       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.payload,'$.status')),'RUNNING') AS result,
+                       JSON_UNQUOTE(JSON_EXTRACT(result.payload,'$.errorCode')) AS error_code
+                FROM resource_event started
+                JOIN execution_action a ON a.id=started.action_id
+                JOIN workflow_run w ON w.id=a.workflow_run_id
+                LEFT JOIN resource_event result ON result.id=(
+                    SELECT MAX(e.id) FROM resource_event e WHERE e.action_id=a.id AND e.id>started.id
+                      AND e.source='COMPUTE_ACTION' AND e.event_type IN ('ACTION_EXECUTION_RESULT','ACTION_QUERY_RESULT')
+                      AND JSON_EXTRACT(e.payload,'$.attemptCount')=JSON_EXTRACT(started.payload,'$.attemptCount'))
+                WHERE started.source='COMPUTE_ACTION' AND started.event_type='ACTION_RETRY_STARTED' AND
+                """ + scope + " ORDER BY started.id", actionId!=null?actionId:requestId);
     }
     PageResult<Action> list(int page,int size,Long workflow,String key,String status) {
         if(workflow!=null&&workflow<=0 || key!=null&&(key.isBlank()||key.length()>128) || status!=null&&!STATES.contains(status))throw new BizException("动作查询参数无效");

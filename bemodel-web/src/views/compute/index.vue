@@ -65,7 +65,20 @@
           </el-card>
           <el-card v-if="action && canWrite"><template #header>动作 #{{ action.id }} · {{ label(action.status) }}</template>
             <el-descriptions :column="2" border><el-descriptions-item label="原操作编号">{{ action.operationKey }}</el-descriptions-item><el-descriptions-item label="原因">{{ action.errorCode || '无' }}</el-descriptions-item><el-descriptions-item label="模拟回执">{{ action.receipt?.simulation ? '是' : '未标记' }}</el-descriptions-item><el-descriptions-item label="确认 GPU 释放">{{ action.receipt?.gpuReleased === true ? '已确认' : '尚未确认' }}</el-descriptions-item></el-descriptions>
-            <div class="toolbar"><el-button v-if="['UNKNOWN','RUNNING'].includes(action.status)" @click="actionCall('reconcile')">按原编号核对</el-button><el-button v-if="admin && action.status==='FAILED' && action.retryAllowed" @click="actionCall('retry')">安全重试动作</el-button></div>
+            <div class="toolbar">
+              <el-button v-if="['UNKNOWN','RUNNING'].includes(action.status)" @click="actionCall('reconcile')">按原编号核对</el-button>
+              <el-button v-if="canRetryAction" @click="actionCall('retry')">安全重试动作</el-button>
+              <span v-else-if="action.status==='FAILED'">此动作当前不可重试，请核验原因和流程状态。</span>
+            </div>
+            <el-table v-if="manualRetries.length" :data="manualRetries" aria-label="人工重试记录">
+              <el-table-column prop="actor" label="处理人" />
+              <el-table-column prop="reason" label="重试原因" min-width="160" show-overflow-tooltip />
+              <el-table-column prop="attempt_count" label="发送次数" />
+              <el-table-column prop="started_at" label="处理时间（UTC）" min-width="155" />
+              <el-table-column label="结果"><template #default="{row}">{{ label(row.result) }}</template></el-table-column>
+              <el-table-column prop="error_code" label="原因码" />
+              <el-table-column prop="result_at" label="结果时间（UTC）" min-width="155" />
+            </el-table>
           </el-card>
         </el-tab-pane>
       </el-tabs>
@@ -74,12 +87,17 @@
 </template>
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../api/request'
 import RecoveryProgress from './RecoveryProgress.vue'
 import { useUserStore } from '../../store/user'
-const user=useUserStore(), admin=computed(()=>user.user?.role==='ADMIN'),canWrite=computed(()=>['ADMIN','EDITOR'].includes(user.user?.role))
+const route=useRoute(), user=useUserStore(), admin=computed(()=>user.user?.role==='ADMIN'),canWrite=computed(()=>['ADMIN','EDITOR'].includes(user.user?.role))
 const runtime=ref(null),busy=ref(false),error=ref(''),tab=ref(canWrite.value?'requests':'workflows'),requests=ref([]),queue=ref([]),workflows=ref([]),selected=ref(null),flow=ref(null),action=ref(null),waitReason=ref(''),requestPage=ref(1),requestTotal=ref(0),flowPage=ref(1),flowTotal=ref(0)
+const manualRetries = ref([])
+const canRetryAction = computed(() => admin.value && action.value?.status === 'FAILED' && action.value.retryAllowed &&
+  ['READY', 'RUNNING'].includes(flow.value?.status) && action.value.workflowStep === flow.value.step &&
+  action.value.workflowVersion === flow.value.row_version && action.value.decisionId === flow.value.decision_id)
 const deployments=ref([]),recovery=ref({deployment:null,vram:null,interconnect:'',harness:null,declaration:''})
 const selectedQueueEntry = computed(() => queue.value.find(row => row.requestId === selected.value?.request.id))
 const activeRequest = computed(() => ['SUBMITTED', 'APPROVED'].includes(selected.value?.request.status))
@@ -105,8 +123,19 @@ async function guarded(fn){if(busy.value)return;busy.value=true;error.value='';t
 async function load(){if(!runtime.value)return;const f=await request.get('/compute/workflows',{params:{pageNum:flowPage.value}});workflows.value=f.list;flowTotal.value=f.total;if(canWrite.value){const [r,q]=await Promise.all([request.get('/compute/requests',{params:{pageNum:requestPage.value}}),request.get('/compute/queue',{params:{nodeKey:runtime.value.nodeKey}})]);requests.value=r.list;requestTotal.value=r.total;queue.value=q.list;if(runtime.value.recoveryWorkflowEnabled){deployments.value=await request.get('/compute/deployments');if(recovery.value.deployment)recovery.value.deployment=deployments.value.find(d=>d.id===recovery.value.deployment.id)||null}}if(selected.value)selected.value=await request.get(`/compute/requests/${selected.value.request.id}`);if(flow.value)flow.value=await request.get(`/compute/workflows/${flow.value.id}`)}
 const refresh=()=>guarded(load)
 const selectRequest=row=>guarded(async()=>{selected.value=await request.get(`/compute/requests/${row.id}`);waitReason.value=''})
-const selectWorkflow=row=>guarded(async()=>{flow.value=await request.get(`/compute/workflows/${row.id}`);action.value=null;tab.value='workflows'})
-const selectAction=row=>{if(canWrite.value)guarded(async()=>{action.value=(await request.get(`/compute/execution-actions/${row.id}`)).action})}
+async function openWorkflow(id) {
+  flow.value = await request.get(`/compute/workflows/${id}`)
+  action.value = null
+  manualRetries.value = []
+  tab.value = 'workflows'
+}
+async function openAction(id) {
+  const detail = await request.get(`/compute/execution-actions/${id}`)
+  action.value = detail.action
+  manualRetries.value = detail.manualRetries || []
+}
+const selectWorkflow = row => guarded(() => openWorkflow(row.id))
+const selectAction = row => { if (canWrite.value) guarded(() => openAction(row.id)) }
 const changePage=p=>{requestPage.value=p;refresh()};const changeFlowPage=p=>{flowPage.value=p;refresh()}
 const submit=()=>guarded(async()=>{const f=form.value;const row=await request.post('/compute/requests',{employeeId:f.employeeId,projectId:f.projectId,taskTypeId:f.taskTypeId,clientRequestKey:clientKey,requestedGpuCount:f.gpus,requestedResourceSpec:{memoryBytes:f.memory*1073741824,vramBytesPerGpu:f.vram*1073741824,gpuInterconnect:'NONE'},launchSpec:{imageRef:f.image.trim()}});clientKey=crypto.randomUUID();selected.value=await request.get(`/compute/requests/${row.id}`);await load();ElMessage.success(`申请 #${row.id} 已提交`)})
 async function tryReserve() {
@@ -137,11 +166,35 @@ const registerRecovery=()=>guarded(async()=>{const r=recovery.value;await reques
 const cancelRequest=()=>guarded(async()=>{await ElMessageBox.confirm('确认取消尚未执行的申请？','取消申请');await request.post(`/compute/requests/${selected.value.request.id}/cancel`);await load()})
 const retryJob=row=>guarded(async()=>{await request.post(`/compute/requests/${selected.value.request.id}/jobs/${row.id}/retry`);await load()})
 const flowAction=op=>guarded(async()=>{if(op!=='advance')await ElMessageBox.confirm('将请求退出，取得停止确认后才回收资源。是否继续？','确认退出');flow.value=await request.post(`/compute/workflows/${flow.value.id}/${op}`);await load()})
-const actionCall=op=>guarded(async()=>{action.value=await request.post(`/compute/execution-actions/${action.value.id}/${op}`);await load()})
+const actionCall = op => guarded(async () => {
+  const {id, attemptCount} = action.value
+  let body
+  if (op === 'retry') {
+    const {value} = await ElMessageBox.prompt('填写重试原因，操作将使用原操作编号。', '安全重试动作', {
+      confirmButtonText: '确认重试',
+      cancelButtonText: '取消',
+      inputType: 'textarea',
+      inputValidator: value => (value?.trim().length >= 1 && value.trim().length <= 512) || '请填写 1～512 字符的重试原因'
+    })
+    body = {reason: value.trim(), expectedAttemptCount: attemptCount}
+  }
+  await request.post(`/compute/execution-actions/${id}/${op}`, body)
+  await openAction(id)
+  await load()
+})
 const initialize=()=>guarded(async()=>{await request.post(`/compute/simulator/nodes/${runtime.value.nodeKey}/initialize`,{});ElMessage.success('模拟节点已准备，重复初始化保留原状态')})
 const collectObservations = () => request.post(`/compute/simulator/nodes/${runtime.value.nodeKey}/observations`, {})
 const collect=()=>guarded(async()=>{await collectObservations();ElMessage.success('已写入新观测；是否可用仍按生效规则检查');await load()})
-onMounted(()=>guarded(async()=>{runtime.value=await request.get('/compute/runtime');await load()}))
+onMounted(() => guarded(async () => {
+  runtime.value = await request.get('/compute/runtime')
+  await load()
+  const workflowId = Number(route.query.workflowId)
+  const actionId = Number(route.query.actionId)
+  if (Number.isSafeInteger(workflowId) && workflowId > 0) {
+    await openWorkflow(workflowId)
+    if (canWrite.value && flow.value.actions.some(row => row.id === actionId)) await openAction(actionId)
+  }
+}))
 </script>
 <style scoped>
 .compute-workspace{max-width:1400px;margin:auto;display:grid;gap:18px}header,.toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap}header{justify-content:space-between}h2{margin:0}p,small{color:var(--el-text-color-secondary)}.el-card{margin:18px 0}.toolbar{margin:14px 0}.el-pagination{margin-top:16px}.el-alert{margin:12px 0}

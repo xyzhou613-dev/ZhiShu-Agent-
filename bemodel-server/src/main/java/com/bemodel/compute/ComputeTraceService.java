@@ -32,6 +32,7 @@ final class ComputeTraceService {
                     .map(w -> ComputeRecoveryHistory.read(j, ((Number)w.get("id")).longValue())).toList();
             result.put("recoveries", recoveries);
             result.put("actions", j.queryForList("SELECT a.id,a.workflow_run_id,a.decision_id,a.action_type,a.workflow_step,a.status,a.attempt_count,a.reconcile_count,a.error_code,a.started_at,a.finished_at FROM execution_action a JOIN workflow_run w ON w.id=a.workflow_run_id WHERE w.request_id=? ORDER BY a.id", id));
+            result.put("manualRetries", ComputeActionService.retryHistory(j,null,id));
             result.put("events", j.queryForList("SELECT e.id,e.source,e.event_type,e.subject_kind,e.subject_id,e.causing_decision_id,e.action_id,e.occurred_at FROM resource_event e WHERE e.causing_decision_id IN (SELECT id FROM decision WHERE request_id=?) OR e.action_id IN (SELECT a.id FROM execution_action a JOIN workflow_run w ON w.id=a.workflow_run_id WHERE w.request_id=?) ORDER BY e.id", id, id));
             result.put("allocations", j.queryForList("SELECT a.id,a.job_id,a.group_id,a.status,a.reserved_at,a.activated_at,a.closed_at,a.close_reason FROM gpu_allocation a JOIN compute_job b ON b.id=a.job_id WHERE b.request_id=? ORDER BY a.id", id));
             var holdArgs = new ArrayList<Object>(List.of(id,id));

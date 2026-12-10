@@ -83,7 +83,7 @@ class ComputeActionDatabaseTest {
             finally {release.countDown();}
             assertEquals("SUCCEEDED",first.get(30,TimeUnit.SECONDS).status());
         }
-        assertEquals("SUCCEEDED",s.retry(a.id()).status());assertEquals(1,calls.get());assertEquals(1,s.get(a.id()).attemptCount());
+        assertEquals("SUCCEEDED",s.retry(a.id(),"核对后测试重试",1).status());assertEquals(1,calls.get());assertEquals(1,s.get(a.id()).attemptCount());
         assertEquals(3,s.detail(a.id()).events().size());
         assertThrows(BizException.class,()->store.transactions().execute(tx->s.dispatch(a.id())));
     }
@@ -96,9 +96,9 @@ class ComputeActionDatabaseTest {
         };
         var s=service(adapter);var a=prepared(s);assertEquals("UNKNOWN",s.dispatch(a.id()).status());
         assertEquals("EXECUTOR_RESULT_UNKNOWN",s.get(a.id()).errorCode());assertFalse(s.detail(a.id()).events().toString().contains("credentials"));
-        assertThrows(BizException.class,()->s.retry(a.id()));assertEquals(1,sends.get());
+        assertThrows(BizException.class,()->s.retry(a.id(),"核对后测试重试",1));assertEquals(1,sends.get());
         var restarted=service(adapter);assertEquals("FAILED",restarted.reconcile(a.id()).status());
-        assertTrue(restarted.get(a.id()).retryAllowed());assertEquals("SUCCEEDED",restarted.retry(a.id()).status());
+        assertTrue(restarted.get(a.id()).retryAllowed());assertEquals("SUCCEEDED",restarted.retry(a.id(),"核对后测试重试",1).status());
         assertEquals(2,restarted.get(a.id()).attemptCount());assertEquals(1,restarted.get(a.id()).reconcileCount());assertEquals(1,queries.get());
         assertEquals(7,restarted.detail(a.id()).events().size());
     }
@@ -144,7 +144,7 @@ class ComputeActionDatabaseTest {
         assertThrows(BizException.class,()->service(other).reconcile(a.id()));assertEquals("UNKNOWN",s.get(a.id()).status());
         var noRetry=new Adapter(){@Override public Reply execute(Command c,Duration t){return new Reply(State.FAILED,json.createObjectNode(),"FAILED",false);}};
         var failed=prepared(service(noRetry));assertEquals("FAILED",service(noRetry).dispatch(failed.id()).status());
-        assertThrows(BizException.class,()->service(noRetry).retry(failed.id()));
+        assertThrows(BizException.class,()->service(noRetry).retry(failed.id(),"核对后测试重试",1));
     }
 
     @Test void changedWorkflowVersionPreventsSendingOldActions() {

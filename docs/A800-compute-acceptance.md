@@ -383,11 +383,24 @@ MySQL 8.4 随机隔离库验证了业务库 V5、再次迁移无变化、六阶�
 mvn -B '-Dtest=Compute*Test' '-DforkCount=2' '-DargLine=-Xmx512m -XX:MaxMetaspaceSize=256m -Dnet.bytebuddy.experimental=true -Djdk.attach.allowAttachSelf=true -Dspring.test.context.cache.maxSize=2' package
 ```
 
-## 2026-12-10 · N-09、N-14 隔离验收
+## 2026-12-10 · N-09、N-14、N-15 隔离验收
 
-使用本机 MySQL 8.0.44 的独立实例、随机隔离业务库和平台库，以及 A800 模拟执行器。
+使用本机 MySQL 8.0.44 的独立实例、每组测试独立建立的业务库和平台库、A800 模拟执行器，以及仅供测试的 Spring HTTP 后端。浏览器经本机 Vite 代理访问该后端。
 
 | 任务 | 通过 | 记录 |
 |---|---|---|
 | N-09 训练收尾 | 现有 8 项、补充 2 项，跳过 0 | B 组第一笔确认退出后进入等待，验明恢复责任、阻塞原因和下次检查时间。服务重建后由实际定时推进到合格队首接手，或在无合格队首时恢复原模型。既有回归覆盖同组队首取消、改组、容量不足不插队，以及并发推进、事务回滚、重启仍只有一个接续预留和接续流程。调度逻辑沿用既有实现。 |
 | N-14 恢复记录 | 5 项，跳过 0 | 修改部署当前配置后仍按本次固定修订恢复，追溯能找到实际持有和使用修订。健康失败不接流量，流量已接回和恢复通知待核对分别展示。重建服务及重复回执后只记一次恢复持有和流量结果。 |
+| N-15 人工接管 | HTTP、动作接口、动作数据库、模拟器数据库合计 22 项，跳过 0 | 资源等待继续重评，停服回执未知按原编号核对，恢复失败由告警定位。EDITOR 被拒绝，ADMIN 填写原因后使用同一操作编号重试。第一次重试再次失败后的同请求重放不会产生新发送。新意图成功后保留保护，流程核对回执再建立唯一持有、消费预留。追溯保留两次处理的原因、处理人和结果。 |
+| 最终流程回归 | 44 项，失败 0、错误 0、跳过 0 | 覆盖 FLEX 单卡、B 组两卡、A 组三卡和四卡双向接力与恢复，包含通知失败撤销、停服回执未知、训练启动失败补偿、健康失败、重复回执和并发重试。Surefire 明细为抢占恢复 30 项、单卡流程 5 项、治理追溯 5 项、调度器 2 项、恢复迁移 2 项。 |
+| 浏览器及前端构建 | 三种页面状态和 `npm run build` 均通过 | 工作台显示正常恢复五步和实际持有，等待流程显示原因和下次检查，从失败告警直达动作并完成管理员重试，在工作台和申请追溯检查结果。Vite 保留已有的较大 chunk 提示。 |
+
+在抢占恢复接口文档所列的隔离库环境变量下，可重跑本轮覆盖的测试类。
+
+```powershell
+mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeWorkflowDatabaseTest,ComputeWorkflowSchedulerTest,ComputeReviewDatabaseTest,ComputeRecoveryMigrationTest,ComputeBWorkflowHttpTest,ComputeActionControllerTest,ComputeActionDatabaseTest,ComputeSimulatorDatabaseTest' test
+```
+
+本轮接口字段、请求示例和页面复验方式见 [抢占与恢复接口](A800-compute-preemption-recovery-api.md)、[执行动作接口](A800-compute-execution-action-api.md) 和 [追溯与告警接口](A800-compute-governance-trace-alert-api.md)。
+
+实机验证未运行。待现场验证的是 A800 上的真实停服与训练退出回执、原模型启动和健康、接回真实流量及真实通知，以及执行器在超时、服务重启、重复请求下的同编号核对和幂等效果。此次验收未连接真实设备或共享业务库。

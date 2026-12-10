@@ -125,7 +125,7 @@ revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订�
 | 队首取消或目标改变 | 重评后的原组队首参加仲裁；仍有效但不合格的同组队首保留顺位 |
 | 接续写入中途失败 | 让位决策、接续正式预留及责任交接整体回滚。旧流程继续持责，重新推进后仍最多一个接续流程 |
 
-进度、租约、操作键均沿用现有持久机制，操作键为 `workflow:{id}:{step}:{row_version}`。过期领取或服务重启继续核对原操作。事务内只有数据库操作和纯判定；节点、通知、模拟观测采集均在持锁资源事务之外。交接异常整体回滚，不能产生半次交接。人工重试继续使用 N-12 的 ADMIN 权限、执行器安全许可及 M-16 审计，不提供强制清账或假装完成的入口。
+进度、租约、操作键均沿用现有持久机制，操作键为 `workflow:{id}:{step}:{row_version}`。过期领取或服务重启继续核对原操作。事务内只有数据库操作和纯判定；节点、通知、模拟观测采集均在持锁资源事务之外。交接异常整体回滚，不能产生半次交接。[动作核对与人工重试](A800-compute-execution-action-api.md) 继续使用 N-12 的 ADMIN 权限、执行器安全许可及 M-16 审计。N-15 从 [流程告警](A800-compute-governance-trace-alert-api.md) 定位步骤和动作，提交重试原因及页面读取的发送次数。动作回执确认后，由流程推进提交对应账本结果。
 
 ## 配置、证据及页面
 
@@ -158,5 +158,7 @@ mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeRecov
 ```
 
 浏览器验收可对 ComputeBWorkflowHttpTest 单独设置 COMPUTE_BROWSER_DEMO=true。测试完成实际 HTTP 闭环后把临时后端地址写入 `$env:TEMP\b-workflow-browser-ready.txt`；另开 Vite 并设置 VITE_API_TARGET 指向此地址、VITE_PORT 为独立端口。隔离账号密码在测试类中声明，仅供此次测试。界面选择模型 B 并填写恢复需求。第一笔 B 组两卡申请从预留、通知推进到运行时，再提交一笔两卡申请并入队。停止第一笔后推进到让位，在流程详情打开接续流程。确认接续训练运行后停止并推进到恢复、健康检查、接回流量和 DONE。创建 `$env:TEMP\b-workflow-browser-done.txt` 后测试清理；最长等待 12 分钟，超时计失败。实际执行结果见 [验收记录](A800-compute-acceptance.md)。
+
+恢复状态页面可为 `ComputeBWorkflowHttpTest` 设置 `COMPUTE_RECOVERY_BROWSER_DIR` 指向本轮新建的临时目录。测试会写入 `browser-ready.json`，包括临时后端地址、正常恢复、等待资源、人工处理的流程编号及申请编号。将 Vite 的 `VITE_API_TARGET` 指到该后端。在工作台核对正常恢复五步和等待下次检查时间，再从告警打开失败动作，使用就绪文件中的原因执行重试，检查工作台和追溯结果。完成后在该目录创建 `browser-done`，HTTP 测试继续核对发送次数及账本。等待上限为 12 分钟。
 
 若缺少数据库、浏览器或测试失败，必须记录未验证项；不能把条件跳过当作通过。`ComputePreemptionDatabaseTest` 额外覆盖 A 组三卡与四卡双向接力、卡数与整组持有、固定版本、恢复容量不足、第四张卡异常及健康检查后接回流量。

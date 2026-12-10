@@ -73,10 +73,11 @@
 | `workflows` | 流程步骤、目标、恢复责任、原部署/持有、结束原因 |
 | `actions` | 动作编号、类型、步骤、状态、尝试与核对次数、错误码 |
 | `recoveries` | 原部署、卡组、固定修订、实际持有及五个恢复阶段的结果与时间 |
+| `manualRetries` | 人工重试的动作、操作编号、发送次数、处理人、原因、时间和结果 |
 | `events` | 资源事件历史 |
 | `allocations` / `holds` | 预留与实际持有、持有区间与恢复版本 |
 
-查询使用显式列清单，不返回启动命令、通知对象、领取令牌、幂等键和原始回执；只读取 `sealed=TRUE` 的快照。响应固定带 `authorizesExecution=false`、`ledgerReplay=false`，提醒页面：当前账本不等于历史回放。
+查询使用显式列清单，`manualRetries` 提供人工处理对应的原操作编号。启动命令、通知对象、领取令牌和原始回执仅在受管接口按权限访问。追溯只读取 `sealed=TRUE` 的快照。响应固定带 `authorizesExecution=false`、`ledgerReplay=false`，提醒页面：当前账本不等于历史回放。
 
 ## 流程告警
 
@@ -87,11 +88,20 @@
 | 执行动作 `FAILED` / `UNKNOWN` | `ACTION_FAILED` / `ACTION_UNKNOWN` |
 | 通知动作失败或未知 | `NOTIFICATION_FAILED` / `NOTIFICATION_UNKNOWN` |
 | 流程步骤存在 `last_error` | `WORKFLOW_STEP_BLOCKED` |
-| 恢复步骤等待资源 | `RECOVERY_WAITING` |
+| 恢复步骤等待资源或发送前复核不通过 | `RECOVERY_WAITING` |
 
-告警按 `(workflow_id, alert_key)` 去重，`alert_key` 固定为动作编号、步骤或恢复状态，重复核对只累加次数与最近时间。动作恢复成功或流程离开该步骤后，下一次核对会把旧告警置为 `active=false` 并记录 `ALERT_CLEARED`；已读标记不会被重置成未读。
+列表提供 `action_id`、`action_step`、`action_status`、`action_error_code`、`operation_key`、`last_error` 和 `next_run_at`。由 `allowed_operation` 区分当前处置。
 
-`read` 只写 `acknowledged_at/acknowledged_by` 并追加审计事件。它不会把动作从 `UNKNOWN` 改成成功，不会解除持有或预留，也不代表通知渠道已经投递。页面同时展示“仍需处理/已解除”和“已读/未读”两个维度。
+| 值 | 处置 |
+|---|---|
+| `WAIT_REEVALUATION` | 等待资源，查看原因和下次检查时间，现有调度器继续重评 |
+| `RECONCILE` | 回执未知，ADMIN 或 EDITOR 按原操作编号核对结果 |
+| `RETRY` | 当前步骤动作已确认失败且允许安全重试，ADMIN 填写原因后处理 |
+| `NONE` | 已解除或当前需要核验流程及原因，页面不提供重试入口 |
+
+告警按 `(workflow_id, alert_key)` 去重，`alert_key` 固定为动作编号、步骤或恢复状态，重复核对只累加次数与最近时间。当最新结果不再出现原问题时，下一次核对会把旧告警置为 `active=false` 并记录 `ALERT_CLEARED`。重复核对仍激活的告警保留已读标记。
+
+`read` 只写 `acknowledged_at/acknowledged_by` 并追加审计事件。它不会把动作从 `UNKNOWN` 改成成功，不会解除持有或预留，也不代表通知渠道已经投递。页面同时展示处置方式和已读状态。点击「查看动作」直达工作台当前动作，点击「追溯申请」可查看人工处理记录。
 
 ## 页面
 
@@ -100,7 +110,7 @@
 | `/compute/overview` | 资源总览 | 卡组、成员卡、实际持有、待生效预留、账本空闲、不可直接分配原因；入口按钮进入申请、治理、追溯、告警 |
 | `/compute/governance` | 算力数据治理 | 节点与申请编号、检查按钮、问题列表（对象、原因、负责人、来源、次数、快照、状态）与核实按钮 |
 | `/compute/trace?requestId=` | 申请追溯 | 申请摘要、原模型恢复和折叠明细 |
-| `/compute/alerts` | 流程告警 | 核对按钮、告警列表、已读与追溯入口 |
+| `/compute/alerts` | 流程告警 | 告警核对、可用处置、工作台动作、已读与追溯入口 |
 
 侧边栏只在算力模式显示这组导航；医疗知识库、问数、链路、证据链、场景和本体演化入口在算力模式隐藏；治理、追溯、告警三项只对 ADMIN / EDITOR 展示，VIEWER / REVIEWER 直接访问会被路由守卫送回资源总览，后端仍独立返回 403。
 

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -39,9 +40,15 @@ class ComputeActionControllerTest {
     @Test void permitsEditorReconciliationButReservesManualRetryForAdmin()throws Exception {
         role("EDITOR");http.perform(post("/api/compute/execution-actions/7/reconcile")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
         http.perform(post("/api/compute/execution-actions/7/retry")).andExpect(status().isForbidden());
-        verify(actions).reconcile(7);verify(actions,never()).retry(anyLong());
-        role("ADMIN");when(actions.retry(7)).thenThrow(new BizException("未知结果请先核对"));
-        http.perform(post("/api/compute/execution-actions/7/retry")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500)).andExpect(jsonPath("$.msg").value("未知结果请先核对"));
+        verify(actions).reconcile(7);verify(actions,never()).retry(anyLong(),anyString(),anyInt());
+        role("ADMIN");when(actions.retry(7,"现场已核对",1)).thenThrow(new BizException("未知结果请先核对"));
+        http.perform(post("/api/compute/execution-actions/7/retry").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason":"现场已核对","expectedAttemptCount":1}
+                                """)).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.msg").value("未知结果请先核对"));
+        http.perform(post("/api/compute/execution-actions/7/retry")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500)).andExpect(jsonPath("$.msg").value("请提供重试原因和当前发送次数"));
     }
     @Test void deniesViewerAndReviewerAccessToRawActionInputsAndReceipts()throws Exception {
         for(String role:List.of("VIEWER","REVIEWER")){
@@ -53,7 +60,7 @@ class ComputeActionControllerTest {
         verifyNoInteractions(actions);
     }
     @Test void detailAndBusinessErrorsUseTheExistingResultEnvelope()throws Exception {
-        role("ADMIN");when(actions.detail(7)).thenReturn(new ComputeActionService.Detail(null,List.of()));
+        role("ADMIN");when(actions.detail(7)).thenReturn(new ComputeActionService.Detail(null,List.of(),List.of()));
         when(actions.detail(8)).thenThrow(new BizException("执行动作不存在"));
         http.perform(get("/api/compute/execution-actions/7")).andExpect(status().isOk()).andExpect(jsonPath("$.data.events").isArray());
         http.perform(get("/api/compute/execution-actions/8")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500));

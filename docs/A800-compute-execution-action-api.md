@@ -17,11 +17,17 @@ B 组通知、摘流、原部署停服、恢复、健康和接流量也使用本
 | 方法与路径 | 权限 | 行为 |
 |---|---|---|
 | GET /api/compute/execution-actions | ADMIN / EDITOR | 分页查询；可选 workflowId、operationKey、status、pageNum、pageSize |
-| GET /api/compute/execution-actions/{id} | ADMIN / EDITOR | 查询动作及按编号升序排列的历史事件 |
+| GET /api/compute/execution-actions/{id} | ADMIN / EDITOR | 查询动作、按编号升序排列的历史事件及人工重试记录 |
 | POST /api/compute/execution-actions/{id}/reconcile | ADMIN / EDITOR | 查询原操作实际结果，不再次发送操作 |
 | POST /api/compute/execution-actions/{id}/retry | ADMIN | 执行器确认失败且明确允许安全重试时，用原编号重试 |
 
-POST 无业务请求字段，可发送 `{}`。不接受调用方填“成功”“已停服”“GPU 已释放”等回执。创建动作及首次发送只开放 Java 内部接入方法，没有公开 HTTP 入口。
+核对可发送 `{}`。人工重试必须提交 `reason`（去掉首尾空白后 1～512 字符）与 `expectedAttemptCount`（详情中的当前发送次数，正整数）。
+
+```json
+{"reason":"已核对恢复预留及失败原因，重试原操作","expectedAttemptCount":1}
+```
+
+只有执行器可以提交执行结果。创建动作及首次发送通过 Java 内部方法完成。
 
 分页按动作编号倒序，pageNum 默认 1，pageSize 默认 20、最大 200；小于 1 时分别归一为 1、20。workflowId 必须为正整数；operationKey 非空且不超过 128 字符；status 使用下表大写编码。原 `GET /api/compute/actions/results?workflowId=...&operationKey=...` 保持兼容，返回旧字段数组，新接口返回分页包装。
 
@@ -44,11 +50,11 @@ POST 无业务请求字段，可发送 `{}`。不接受调用方填“成功”�
 
 attemptCount 只统计实际发送的领取次数，reconcileCount 单独统计查询次数；它们不等于远端确认的执行次数。UNKNOWN 不写 finishedAt，确认成功或失败才写 UTC 结束时间。异常统一使用 EXECUTOR_RESULT_UNKNOWN，不保存异常消息中的凭据或命令。回执缺失、格式错误或超长会记为 UNKNOWN / INVALID_EXECUTOR_RECEIPT。
 
-重试复用原 action.id、operationKey、input、目标及 executorKey。原执行器不可用时拒绝更换执行器。流程必须仍为 READY / RUNNING，且步骤、row_version 和 decision_id 与登记时一致，才允许首次发送或重试。流程已推进后仍可查询旧动作实际结果，但不能重发旧步骤。最终规则授权和流程推进并发保护仍须 N-11 接入。
+重试复用原 action.id、operationKey、input、目标及 executorKey。原执行器不可用时拒绝更换执行器。流程必须仍为 READY / RUNNING，且步骤、row_version 和 decision_id 与登记时一致，才允许首次发送或重试。同一次请求使用相同的 `expectedAttemptCount` 重放，返回原动作的最新结果。发送次数在领取事务内递增，并发提交、重复点击或服务重启后的重放不会再次发送。若本次确认失败且仍允许重试，管理员可刷新后用新的发送次数提交新原因。收到确认回执后由原流程推进账本。
 
 ## 响应字段与事件
 
-列表、核对和重试返回动作对象；详情返回 `{"action":{...},"events":[...]}`。
+列表、核对和重试返回动作对象；详情返回 `{"action":{...},"events":[...],"manualRetries":[...]}`。
 
 | 字段 | 说明 |
 |---|---|
@@ -62,7 +68,7 @@ attemptCount 只统计实际发送的领取次数，reconcileCount 单独统计�
 | createdBy / createdAt / updatedAt | 登记人和 UTC 登记、更新时间 |
 | workflowStep / workflowVersion | 登记时固定的流程步骤、行版本；旧记录可以为空 |
 
-事件字段为 `id`、`event_type`、`occurred_at`、`payload`。事件包括 ACTION_PREPARED、ACTION_SEND_STARTED、ACTION_QUERY_STARTED、ACTION_RETRY_STARTED、ACTION_EXECUTION_RESULT、ACTION_QUERY_RESULT 和 ACTION_STALE_REPLY。payload 保存该次尝试或核对的状态、次数、回执及领取编号；领取还记录调用人。重试不会覆盖前一次事件。动作身份、输入及已绑定执行器有数据库不可变保护，本项来源的事件只能追加。
+事件字段为 `id`、`event_type`、`occurred_at`、`payload`。事件包括 ACTION_PREPARED、ACTION_SEND_STARTED、ACTION_QUERY_STARTED、ACTION_RETRY_STARTED、ACTION_EXECUTION_RESULT、ACTION_QUERY_RESULT 和 ACTION_STALE_REPLY。payload 保存该次尝试或核对的状态、次数、回执及领取编号；领取还记录调用人。每次人工重试在 `ACTION_RETRY_STARTED` 记录处理人、原因和原操作编号。`manualRetries` 关联同动作同发送次数的最近执行或核对结果，返回 `actor`、`reason`、`operation_key`、`attempt_count`、`started_at`、`result_at`、`result` 和 `error_code`。历史事件未填写原因时该字段为空。动作身份、输入及已绑定执行器有数据库不可变保护，本项来源的事件只能追加。
 
 每次登记、领取或结果落库，都和对应事件在同一事务提交；事件写入失败则状态更新回滚。领取先锁流程，再锁动作；领取提交后才调用执行器。结果写入校验领取编号，旧调用迟到时仅追加 ACTION_STALE_REPLY，不覆盖后来查询确认的结果。
 
@@ -104,7 +110,11 @@ if ($page.data.list.Count -gt 0) {
     $checked = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/compute/execution-actions/$actionId/reconcile" -Headers $headers -ContentType 'application/json' -Body '{}'
     $checked | ConvertTo-Json -Depth 20
     if ($checked.code -eq 0 -and $checked.data.status -eq 'FAILED' -and $checked.data.retryAllowed) {
-        Invoke-RestMethod -Method Post -Uri "$baseUrl/api/compute/execution-actions/$actionId/retry" -Headers $headers -ContentType 'application/json' -Body '{}'
+        $retryBody = @{
+            reason = '已核对恢复预留及失败原因，重试原操作'
+            expectedAttemptCount = $checked.data.attemptCount
+        } | ConvertTo-Json
+        Invoke-RestMethod -Method Post -Uri "$baseUrl/api/compute/execution-actions/$actionId/retry" -Headers $headers -ContentType 'application/json' -Body $retryBody
     }
 }
 ```

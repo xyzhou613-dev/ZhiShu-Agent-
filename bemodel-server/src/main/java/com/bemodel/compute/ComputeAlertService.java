@@ -19,18 +19,30 @@ final class ComputeAlertService {
             if (rows.isEmpty()) return;
             var w = rows.getFirst();
             var active = new HashSet<String>();
-            for (var a : j.queryForList("SELECT id,action_type,status,error_code FROM execution_action WHERE workflow_run_id=? AND status IN ('FAILED','UNKNOWN')", id)) {
+            boolean waiting = "WAITING".equals(w.get("recovery_state"))
+                    || Objects.toString(w.get("last_error"),"").startsWith("WAIT_RESTORE_RESOURCES");
+            boolean currentActionProblem = false;
+            for (var a : j.queryForList("""
+                    SELECT id,action_type,status,workflow_step,workflow_version FROM execution_action
+                    WHERE workflow_run_id=? AND status IN ('FAILED','UNKNOWN')
+                    """, id)) {
                 String type = a.get("action_type").toString();
                 String code = ("NOTIFY".equals(type) ? "NOTIFICATION_" : "ACTION_") + a.get("status");
                 String key = "action:" + a.get("id") + ":" + code;
-                active.add(key); upsert(w, key, ((Number) a.get("id")).longValue(), code, true);
+                boolean current = Objects.equals(w.get("step"),a.get("workflow_step"))
+                        && Objects.equals(w.get("row_version"),a.get("workflow_version"))
+                        && List.of("READY","RUNNING").contains(w.get("status"));
+                currentActionProblem |= current;
+                active.add(key);
+                upsert(w,key,((Number)a.get("id")).longValue(),code,current && "FAILED".equals(a.get("status")));
             }
-            if (w.get("last_error") != null) {
+            if (waiting) {
+                active.add("recovery:WAITING");
+                upsert(w,"recovery:WAITING",null,"RECOVERY_WAITING",false);
+            } else if (w.get("last_error") != null && !currentActionProblem) {
                 String key = "step:" + w.get("step") + ":ERROR";
-                active.add(key); upsert(w, key, null, "WORKFLOW_STEP_BLOCKED", true);
-            }
-            if ("WAITING".equals(w.get("recovery_state"))) {
-                active.add("recovery:WAITING"); upsert(w, "recovery:WAITING", null, "RECOVERY_WAITING", true);
+                active.add(key);
+                upsert(w,key,null,"WORKFLOW_STEP_BLOCKED",true);
             }
             for (var old : j.queryForList("SELECT id,alert_key FROM compute_alert WHERE workflow_id=? AND active=TRUE", id)) {
                 if (!active.contains(old.get("alert_key"))) {
@@ -47,7 +59,8 @@ final class ComputeAlertService {
         j.update("""
                 INSERT INTO compute_alert(workflow_id,alert_key,request_id,group_id,action_id,reason_code,requires_human)
                 VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE occurrences=occurrences+1,last_seen=UTC_TIMESTAMP(6),
-                acknowledged_at=IF(active=FALSE,NULL,acknowledged_at),acknowledged_by=IF(active=FALSE,NULL,acknowledged_by),active=TRUE,resolved_at=NULL
+                acknowledged_at=IF(active=FALSE,NULL,acknowledged_at),acknowledged_by=IF(active=FALSE,NULL,acknowledged_by),
+                requires_human=VALUES(requires_human),active=TRUE,resolved_at=NULL
                 """, w.get("id"), key, w.get("request_id"), w.get("group_id"), action, code, human);
         if (old.isEmpty() || Boolean.FALSE.equals(old.getFirst().get("active"))) {
             long alert = j.queryForObject("SELECT id FROM compute_alert WHERE workflow_id=? AND alert_key=?", Long.class, w.get("id"), key);
@@ -65,7 +78,22 @@ final class ComputeAlertService {
     long unread() { return store.jdbc().queryForObject("SELECT COUNT(*) FROM compute_alert WHERE active=TRUE AND acknowledged_at IS NULL", Long.class); }
     PageResult<Map<String, Object>> list(int page, int size) {
         var j = store.jdbc();
-        return PageResult.of(j.queryForList("SELECT a.*,g.group_code,w.step,w.status AS workflow_status,w.recovery_state FROM compute_alert a JOIN gpu_group g ON g.id=a.group_id JOIN workflow_run w ON w.id=a.workflow_id ORDER BY a.active DESC,(a.acknowledged_at IS NULL) DESC,a.last_seen DESC,a.id DESC LIMIT ? OFFSET ?", size, (page - 1L) * size),
+        return PageResult.of(j.queryForList("""
+                SELECT a.*,g.group_code,w.step,w.status AS workflow_status,w.recovery_state,w.last_error,w.next_run_at,
+                       e.workflow_step AS action_step,e.status AS action_status,e.error_code AS action_error_code,e.idempotency_key AS operation_key,
+                       CASE
+                         WHEN a.active=FALSE THEN 'NONE'
+                         WHEN a.reason_code='RECOVERY_WAITING' THEN 'WAIT_REEVALUATION'
+                         WHEN e.status='UNKNOWN' THEN 'RECONCILE'
+                         WHEN e.status='FAILED' AND e.retry_allowed=TRUE AND e.workflow_step=w.step
+                           AND e.workflow_version=w.row_version AND e.decision_id=w.decision_id
+                           AND w.status IN ('READY','RUNNING') THEN 'RETRY'
+                         ELSE 'NONE'
+                       END AS allowed_operation
+                FROM compute_alert a JOIN gpu_group g ON g.id=a.group_id JOIN workflow_run w ON w.id=a.workflow_id
+                LEFT JOIN execution_action e ON e.id=a.action_id
+                ORDER BY a.active DESC,(a.acknowledged_at IS NULL) DESC,a.last_seen DESC,a.id DESC LIMIT ? OFFSET ?
+                """, size, (page - 1L) * size),
                 j.queryForObject("SELECT COUNT(*) FROM compute_alert", Long.class), page, size);
     }
     void acknowledge(long id) {

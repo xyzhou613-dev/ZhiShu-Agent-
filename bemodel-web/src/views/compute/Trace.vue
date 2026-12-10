@@ -33,6 +33,7 @@ const sections=[
  {key:'evidence',title:'当时 GPU、节点与队列事实',columns:['id','snapshot_id','source','source_record_ref','observed_at','valid_until','values_json']},
  {key:'workflows',title:'流程及恢复责任',columns:['id','job_id','group_id','step','status','original_deployment_id','restore_revision_id','recovery_state','last_closure_decision_id','end_reason']},
  {key:'actions',title:'操作、失败与重试',columns:['id','workflow_run_id','decision_id','action_type','status','attempt_count','reconcile_count','error_code']},
+ {key:'manualRetries',title:'人工重试记录',columns:['workflow_id','action_id','operation_key','attempt_count','actor','reason','started_at','result','error_code','result_at']},
  {key:'events',title:'事件历史',columns:['id','event_type','subject_kind','subject_id','causing_decision_id','action_id','occurred_at']},
  {key:'allocations',title:'预留及分配',columns:['id','job_id','group_id','status','activated_at','closed_at','close_reason']},
  {key:'holds',title:'持有区间与恢复版本',columns:['id','group_id','allocation_id','deployment_id','deployment_revision_id','started_at','ended_at']}

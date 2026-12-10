@@ -1,7 +1,9 @@
 package com.bemodel.compute;
 
+import com.bemodel.common.BizException;
 import com.bemodel.common.PageResult;
 import com.bemodel.common.Result;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
@@ -29,5 +31,10 @@ final class ComputeActionController {
 
     @PostMapping("/{id}/retry")
     @ComputeAccess(ComputeOperation.ACTION_RETRY)
-    Result<?> retry(@PathVariable long id) { return Result.ok(actions.retry(id)); }
+    Result<?> retry(@PathVariable long id, @RequestBody(required=false) JsonNode body) {
+        if(body==null || !body.isObject() || body.size()!=2 || !body.path("reason").isTextual()
+                || !body.path("expectedAttemptCount").isIntegralNumber() || !body.path("expectedAttemptCount").canConvertToInt())
+            throw new BizException("请提供重试原因和当前发送次数");
+        return Result.ok(actions.retry(id,body.path("reason").textValue(),body.path("expectedAttemptCount").intValue()));
+    }
 }
