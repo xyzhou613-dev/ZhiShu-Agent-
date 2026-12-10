@@ -382,3 +382,11 @@ MySQL 8.4 随机隔离库验证了业务库 V5、再次迁移无变化、六阶�
 ```powershell
 mvn -B '-Dtest=Compute*Test' '-DforkCount=2' '-DargLine=-Xmx512m -XX:MaxMetaspaceSize=256m -Dnet.bytebuddy.experimental=true -Djdk.attach.allowAttachSelf=true -Dspring.test.context.cache.maxSize=2' package
 ```
+
+## 2026-12-10 · N-09 隔离验收
+
+使用本机 MySQL 8.0.44 的独立实例、随机隔离业务库和平台库，以及 A800 模拟执行器。
+
+| 任务 | 通过 | 记录 |
+|---|---|---|
+| N-09 训练收尾 | 现有 8 项、补充 2 项，跳过 0 | B 组第一笔确认退出后进入等待，验明恢复责任、阻塞原因和下次检查时间。服务重建后由实际定时推进到合格队首接手，或在无合格队首时恢复原模型。既有回归覆盖同组队首取消、改组、容量不足不插队，以及并发推进、事务回滚、重启仍只有一个接续预留和接续流程。调度逻辑沿用既有实现。 |

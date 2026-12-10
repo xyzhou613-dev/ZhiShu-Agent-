@@ -4,8 +4,13 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.ObjectProvider;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -331,6 +336,59 @@ class ComputePreemptionDatabaseTest {
   assertEquals(candidate,closure(first).path("next_request_id").asLong());
   restoredAfterCancellation(successor(first));
  }
+ @ParameterizedTest
+ @ValueSource(booleans={true,false})
+ void schedulerReevaluatesWaitingRecoveryAtItsDueTime(boolean canHandoff) throws Exception {
+  long first=create(true);
+  reach(first,"RUNNING");
+  long candidate=enqueueNext(70L<<30,2);
+  requestStop(first);
+  long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);
+  f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",42L<<30);
+
+  next(first,"RESTORE_CHECK");
+  var waiting=detail(first);
+  assertEquals("WAITING",waiting.get("recovery_state"));
+  assertEquals("RELEASED",f.allocation(first));
+  assertTrue(waiting.get("last_error").toString().contains("RECOVERY_NO_CAPACITY"));
+  assertTrue(((LocalDateTime)waiting.get("next_run_at")).isAfter(LocalDateTime.now(ZoneOffset.UTC)));
+  assertEquals("WAIT_RESOURCE",closure(first).path("outcome").asText());
+  assertEquals("QUEUE_NO_CAPACITY",closure(first).path("queue_head_reason_code").asText());
+  long waitingDecision=closure(first).path("id").asLong();
+
+  restart();
+  var scheduler=new ComputeWorkflowScheduler(f.store,f.wf,true);
+  if(canHandoff){
+   f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);
+  }else{
+   // Enough memory for model B, but still below what the queued training needs.
+   f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",64L<<30);
+  }
+  scheduler.poll();
+  assertEquals(waitingDecision,closure(first).path("id").asLong(),"Future next_run_at must defer the decision");
+  String expected=canHandoff?"DONE":"RESTORE";
+  try(var timer=Executors.newSingleThreadScheduledExecutor()){
+   var task=timer.scheduleWithFixedDelay(scheduler::poll,0,50,TimeUnit.MILLISECONDS);
+   long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(18);
+   while(!expected.equals(step(first)) && System.nanoTime()<deadline)Thread.sleep(50);
+   task.cancel(false);
+   assertEquals(expected,step(first),detail(first).toString());
+  }
+  assertEquals(waitingDecision,closure(first).path("supersedes_decision_id").asLong());
+  if(canHandoff){
+   assertEquals("HANDOFF",closure(first).path("outcome").asText());
+   assertEquals("TRANSFERRED",detail(first).get("recovery_state"));
+   assertEquals(candidate,closure(first).path("next_request_id").asLong());
+   assertEquals(1,reservations(candidate));
+   assertEquals("PENDING",f.allocation(successor(first)));
+  }else{
+   assertEquals("RESTORE",closure(first).path("outcome").asText());
+   assertEquals("QUEUE_NO_CAPACITY",closure(first).path("queue_head_reason_code").asText());
+   assertEquals(0,reservations(candidate));
+   restored(first);
+  }
+ }
+
  @Test void concurrentAdvanceAndDuplicateReceiptDoNotRepeatHandoverOrStart()throws Exception{long id=create(true);reach(id,"HANDOVER");try(var threads=java.util.concurrent.Executors.newFixedThreadPool(2)){var a=threads.submit(()->f.wf.advance(id));var b=threads.submit(()->f.wf.advance(id));a.get();b.get();}reach(id,"RUNNING");long start=lastAction(id,"START_JOB");f.actions.reconcile(start);f.actions.reconcile(start);assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM hold_period h JOIN gpu_allocation a ON a.id=h.allocation_id JOIN workflow_run w ON w.job_id=a.job_id WHERE w.id=?",Integer.class,id));assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='START_JOB'",Integer.class,id));requestStop(id);restored(id);}
  @Test void restorationCapacityReservationIsCountedByOtherGroupRequests(){long id=create(true);requestStop(id);reach(id,"RESTORE");var body=f.json.createObjectNode().put("employeeId",1).put("projectId",1).put("taskTypeId",1).put("clientRequestKey",UUID.randomUUID().toString()).put("requestedGpuCount",1);body.putObject("requestedResourceSpec").put("memoryBytes",70L*1073741824).put("vramBytesPerGpu",1073741824).put("gpuInterconnect","NONE");body.putObject("launchSpec").put("imageRef","demo/cross-group");long candidate=f.requests.submit(body).id();f.sim.observe("a800-demo",f.json.createObjectNode().put("validForSeconds",120));var proposal=f.json.createObjectNode().put("nodeKey","a800-demo").put("requestId",candidate);f.queue.enqueue(proposal);var r=f.reservations.reserve(proposal);assertEquals("WAITING",r.outcome(),r.toString());assertEquals(1,f.j.queryForObject("SELECT COUNT(*) FROM compute_restore_reservation WHERE workflow_id=?",Integer.class,id));restored(id);}
  @Test void newHealthOrCapacityFailureAfterRestoreReservationPreventsDispatch(){long id=create(true);requestStop(id);reach(id,"RESTORE");long capacity=f.j.queryForObject("SELECT memory_capacity_bytes FROM compute_node WHERE id=1",Long.class);f.j.update("UPDATE compute_node SET memory_capacity_bytes=memory_reserved_bytes+? WHERE id=1",42L*1073741824);next(id,"RESTORE");assertTrue(detail(id).get("last_error").toString().contains("WAIT_RESTORE_RESOURCES"));f.j.update("UPDATE compute_node SET memory_capacity_bytes=? WHERE id=1",capacity);var p=f.json.createObjectNode();p.putArray("gpus").addObject().put("id",5).put("healthy",false);f.sim.configure("a800-demo",p);next(id,"RESTORE");assertEquals(0,f.j.queryForObject("SELECT COUNT(*) FROM execution_action WHERE workflow_run_id=? AND action_type='RESTORE'",Integer.class,id));p.withArray("gpus").removeAll().addObject().put("id",5).put("healthy",true);f.sim.configure("a800-demo",p);restored(id);}
