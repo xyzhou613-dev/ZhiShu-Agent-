@@ -1,5 +1,5 @@
 {
-  "version": "a800-knowledge-v1",
+  "version": "a800-knowledge-v2",
   "articles": [
     {
       "id": "R-01",
@@ -434,9 +434,9 @@
       "id": "R-13",
       "title": "R-13 规则说明",
       "category": "RULE",
-      "documentVersion": "1.0.0",
+      "documentVersion": "1.1.0",
       "policyVersion": "A800-v0.7",
-      "updatedAt": "2026-12-09",
+      "updatedAt": "2026-12-10",
       "owner": "算力平台维护人",
       "tags": [
         "R-13",
@@ -452,12 +452,21 @@
           "title": "A800 规则检查实现",
           "version": "a800-m02-v1",
           "locator": "bemodel-server/src/main/java/com/bemodel/compute/ComputeRuleEvaluator.java"
+        },
+        {
+          "title": "A 组三/四卡与 B 组两卡抢占恢复接口",
+          "version": "V15/V16",
+          "locator": "docs/A800-compute-preemption-recovery-api.md"
         }
       ],
       "sections": [
         {
           "title": "检查内容",
           "text": "TRAIN 严格高于部署、允许抢占、仅 A/B 多卡部署；作业不可抢、单卡保留"
+        },
+        {
+          "title": "可抢占的训练规格",
+          "text": "只有 B 组两卡、A 组三卡或四卡训练可以走抢占与接力；单卡训练和其他卡组不抢占。A 组三卡训练仍持有整组，恢复模型 A 前校验四张卡的健康和节点容量；四卡按整组交接。规格不满足时进入等待，不绕到其他大组。"
         },
         {
           "title": "检查位置与失败原因",
@@ -551,16 +560,18 @@
       "id": "recovery-runbook",
       "title": "原部署恢复手册",
       "category": "RECOVERY",
-      "documentVersion": "1.0.0",
+      "documentVersion": "1.1.0",
       "policyVersion": "A800-v0.7",
-      "updatedAt": "2026-12-09",
+      "updatedAt": "2026-12-10",
       "owner": "算力平台维护人",
       "tags": [
         "恢复手册",
         "恢复流程",
         "如何恢复",
         "恢复等待",
-        "恢复失败"
+        "恢复失败",
+        "接续",
+        "接力"
       ],
       "sources": [
         {
@@ -577,7 +588,7 @@
       "sections": [
         {
           "title": "适用范围",
-          "text": "适用于 A800 v0.7 模拟流程的 B 组抢占与接续。真实节点执行器和通知渠道尚未接入；本手册不提供宿主机命令，也不执行恢复。"
+          "text": "适用于 A800 v0.7 模拟流程的 B 组两卡、A 组三卡或四卡抢占与接续。真实节点执行器和通知渠道尚未接入；本手册不提供宿主机命令，也不执行恢复。"
         },
         {
           "title": "恢复依据",
@@ -586,6 +597,10 @@
         {
           "title": "收尾与等待",
           "text": "确认训练已退出后释放训练分配，保留原部署恢复责任。收尾先重新核验合格队首，让位时通过 continuation_of_workflow_id 接续并继承恢复责任；无合格接手者才检查原部署恢复。R-15 检查整组健康及恢复投影；资源不足时保持 WAIT_RESOURCE 与保护容量，等待新观测、队列或资源变化后受控重评。"
+        },
+        {
+          "title": "接续后的责任",
+          "text": "接续流程持有该卡组后，原流程只保留历史，不再重复恢复原部署。接续流程再次收尾时按同一顺序重新判断：有合格队首则继续接力，否则按固定修订恢复原部署，仍不满足则继续等待。接力不改变原恢复依据，也不把新作业记成原部署的持有。"
         },
         {
           "title": "恢复顺序",
@@ -601,9 +616,9 @@
       "id": "failure-runbook",
       "title": "故障处理与人工接管",
       "category": "TROUBLESHOOTING",
-      "documentVersion": "1.0.0",
+      "documentVersion": "1.1.0",
       "policyVersion": "A800-v0.7",
-      "updatedAt": "2026-12-09",
+      "updatedAt": "2026-12-10",
       "owner": "算力平台维护人",
       "tags": [
         "故障处理",
@@ -612,7 +627,10 @@
         "回执未知",
         "UNKNOWN",
         "证据过期",
-        "恢复失败"
+        "恢复失败",
+        "观测上报",
+        "OBSERVATION_CONFLICT",
+        "归属核实"
       ],
       "sources": [
         {
@@ -629,12 +647,30 @@
           "title": "数据治理、追溯与告警",
           "version": "M-09/M-10/M-11",
           "locator": "docs/A800-compute-governance-trace-alert-api.md"
+        },
+        {
+          "title": "N-16 节点观测上报接口",
+          "version": "V19",
+          "locator": "docs/A800-compute-node-observation-api.md"
+        },
+        {
+          "title": "运行实例归属与重建历史",
+          "version": "V18",
+          "locator": "docs/A800-compute-runtime-identity-api.md"
         }
       ],
       "sections": [
         {
           "title": "证据过期或来源冲突",
           "text": "在数据治理页核对来源、负责人、观测时间和快照。由运维修复采集并重新采集，再执行治理核实；旧封存证据不覆盖。新事实合格后仍需重新决策，关闭问题不会直接释放或批准资源。"
+        },
+        {
+          "title": "观测上报被拒或重复",
+          "text": "上报接口返回原因码时先按码修正：MISSING_FIELD、UNKNOWN_NODE、UNKNOWN_GPU、GPU_NODE_MISMATCH、GPU_INDEX_MISMATCH、NODE_RESOURCE_MISMATCH 属于字段或登记不一致；SOURCE_MISMATCH、SOURCE_KIND_MISMATCH 需要核对数据资产登记和 testOnly；VALUE_OUT_OF_RANGE 需要检查采集值；OBSERVATION_CONFLICT 表示同一节点、来源、事件、资源与采集时间重试时内容不同，应保留原采集时间和原值重发。最近一条失败会保留失败，不回退到更早的成功记录；过期或来源不符的观测不能作为调度证据，也不会改写申请、分配或持有账本。"
+        },
+        {
+          "title": "容器归属核实与重建",
+          "text": "REAL 来源容器先按稳定容器 ID、GPU UUID 和节点内卡号核对，不从名称或标签自动推断归属。确认所有权时固定 deployment_revision、项目和负责人；实例退出后关闭绑定，重建时通过 replacesBindingId 接续原绑定，新旧绑定保留前驱关系。未确认归属的容器保持 UNATTRIBUTED，不进入调度账本。"
         },
         {
           "title": "通知失败与摘流",
@@ -658,9 +694,9 @@
       "id": "knowledge-boundary",
       "title": "知识范围、出处与版本",
       "category": "BOUNDARY",
-      "documentVersion": "1.0.0",
+      "documentVersion": "1.1.0",
       "policyVersion": "A800-v0.7",
-      "updatedAt": "2026-12-09",
+      "updatedAt": "2026-12-10",
       "owner": "算力平台维护人",
       "tags": [
         "知识范围",
@@ -678,12 +714,17 @@
           "title": "A800 功能改造与新增清单",
           "version": "v0.2",
           "locator": "BeModel算力治理Agent功能改造与新增清单-v0.2.md M-14"
+        },
+        {
+          "title": "算力知识接口与维护说明",
+          "version": "M-14 / knowledge-v2",
+          "locator": "docs/A800-compute-knowledge-api.md"
         }
       ],
       "sections": [
         {
           "title": "收录内容",
-          "text": "仅收录经过代码评审的规则说明、恢复手册和故障处理说明。内容随代码版本发布，documentVersion 标识本文修订，policyVersion 标识适用业务基线；修改时更新文档版本、日期及出处。"
+          "text": "仅收录经过代码评审的规则说明、恢复手册和故障处理说明。内容随代码版本发布，documentVersion 标识本文修订，policyVersion 标识适用业务基线；修改时更新文档版本、日期及出处。知识目录版本从 a800-knowledge-v1 升到 a800-knowledge-v2 时，只增补规则规格、接续责任、观测上报和容器归属说明，不改变既有结论。"
         },
         {
           "title": "事实与知识分开",

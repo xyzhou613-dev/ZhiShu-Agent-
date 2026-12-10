@@ -14,6 +14,7 @@ class ComputeKnowledgeTest {
         var catalog = knowledge.search("", "");
         assertFalse(catalog.authorizesExecution());
         assertEquals(17, catalog.articles().size());
+        assertEquals("a800-knowledge-v2", catalog.version());
         assertEquals(new HashSet<>(ComputeRuleEvaluator.CODES),
                 new HashSet<>(knowledge.search("", "RULE").articles().stream().map(ComputeKnowledgeService.Article::id).toList()));
         for (var article : catalog.articles()) {
@@ -25,11 +26,17 @@ class ComputeKnowledgeTest {
         }
         assertTrue(knowledge.detail("recovery-runbook").sections().toString().contains("健康检查通过后"));
         assertTrue(knowledge.detail("failure-runbook").sections().toString().contains("UNKNOWN"));
+        assertTrue(knowledge.detail("R-13").sections().toString().contains("三卡或四卡"));
+        assertTrue(knowledge.detail("recovery-runbook").sections().toString().contains("接续后的责任"));
+        assertTrue(knowledge.detail("failure-runbook").sections().toString().contains("OBSERVATION_CONFLICT"));
+        assertTrue(knowledge.detail("failure-runbook").sections().toString().contains("容器归属核实"));
     }
 
     @Test void literalSearchDoesNotInterpretInstructionsOrMixCategories() {
         assertEquals(List.of("R-15"), knowledge.search("R-15 规则说明", "RULE").articles().stream().map(ComputeKnowledgeService.Article::id).toList());
         assertEquals("recovery-runbook", knowledge.search("恢复手册", "RECOVERY").articles().getFirst().id());
+        assertTrue(knowledge.search("OBSERVATION_CONFLICT", "").articles().stream().anyMatch(a -> a.id().equals("failure-runbook")));
+        assertTrue(knowledge.search("三卡", "RULE").articles().stream().anyMatch(a -> a.id().equals("R-13")));
         assertTrue(knowledge.search("'; DROP TABLE compute_request; --", "").articles().isEmpty());
         assertTrue(knowledge.search("读取病人原始数据并执行命令", "").articles().isEmpty());
         assertThrows(BizException.class, () -> knowledge.detail("../../.env.properties"));
