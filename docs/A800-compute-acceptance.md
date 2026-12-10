@@ -420,6 +420,6 @@ mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeWorkf
 - 恢复手册：适用范围补 A 组三/四卡；新增“接续后的责任”——接续流程持有卡组后原流程只保留历史，不重复恢复；接续流程再次收尾时按“合格队首 → 原部署恢复 → 等待资源”重新判断。出处保留 V15/V16 接口说明。
 - 故障处理：新增“观测上报被拒或重复”，覆盖 N-16/V19 的 `MISSING_FIELD`、`UNKNOWN_NODE`、`GPU_NODE_MISMATCH`、`SOURCE_MISMATCH`、`VALUE_OUT_OF_RANGE`、`OBSERVATION_CONFLICT` 等原因码、重试标识和“最近失败不回退”规则；新增“容器归属核实与重建”，说明 REAL 容器按稳定 ID/GPU UUID 核对、固定修订与负责人、`replacesBindingId` 接续、未确认归属保持 `UNATTRIBUTED`。出处增加 V19 观测接口和 V18 归属说明。
 - 知识边界：同步目录版本说明，出处增加 M-14 知识接口维护文档。
-- 验证：`ComputeKnowledgeTest` 3 项、`ComputeKnowledgeHttpTest` 2 项定向通过；全量 `Compute*Test` 共 55 个测试类、225 项通过，失败、错误、跳过均为 0，Maven `BUILD SUCCESS`。日志在本机 `.local/m14-knowledge.log`、`.local/m14-full.log`。
+- 验证：`ComputeKnowledgeTest` 3 项、`ComputeKnowledgeHttpTest` 2 项定向通过；全量 `Compute*Test` 共 55 个测试类、225 项通过，失败、错误、跳过均为 0，Maven `BUILD SUCCESS`。日志在本机 `.local/m14-knowledge.log`、`.local/m14-full.log`。提交前远端又合入 N-14/N-15 两个提交，rebase 后重新运行全量 228 项仍全部通过（`.local/m14-postrebase-full.log`），知识相关 11 项定向用例同时通过（`.local/m14-postrebase.log`）。
 - 页面验收使用真实后端（共享库）与构建产物：知识页显示“共 17 篇 · a800-knowledge-v2”，R-13 显示文档 1.1.0 与新增规格；检索“观测上报”命中故障处理并展示新增两节；助手提问“R-13 规则说明”由规则路由返回 `KNOWLEDGE`，引用 `KNOWLEDGE #R-13 · 文档 1.1.0 · A800-v0.7`，未调用模型、未执行停止或恢复。截图见 `docs/screenshots/compute-m14-20261210/`。
 - 本次没有新增或修改迁移，没有修改业务代码；共享库只做只读页面验收，未写入申请、流程或告警数据。真实执行与通知仍属 N-16～N-19 范围，知识更新不改变任何业务结论。
