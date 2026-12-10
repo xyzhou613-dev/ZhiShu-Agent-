@@ -70,6 +70,8 @@ Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'applica
 
 ## 节点采集器对接
 
+Linux 节点端脚本、配置、运行和排查方法见 [A800 节点只读采集器](A800-compute-node-collector.md)。
+
 1. 运维提供节点的 `subjectId`、`nodeKey`、GPU UUID 与节点内卡号清单，以及临时盘和持久盘的挂载范围。将 GPU、水位和容器各自的采集来源登记并发布，连接真实采集器时使用 `CONNECTED`。
 2. 节点端从 GPU 采集器获取健康、占用和可选利用率，从操作系统或 node_exporter 获取内存和对应挂载点的已用字节，并用容器运行时获取容器稳定 ID 与状态。每轮记录真实采集时间，节点时钟与服务端同步。任何必需指标采集失败时按资源上报 `ERROR`。
 3. 使用配置的采集频率上报，确保正常间隔和网络抖动落在发布的时效阈值内。网络超时或服务端暂时不可用时重发原报文，结构、权限和来源错误先修正配置。采集器凭据独立保管，当前接口复用平台管理员鉴权。

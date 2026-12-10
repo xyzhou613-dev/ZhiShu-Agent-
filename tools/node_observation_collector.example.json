@@ -1,0 +1,30 @@
+{
+  "apiUrl": "https://bemodel.example.com/api/compute/node-observations",
+  "nodeId": 1,
+  "nodeKey": "a800-node",
+  "gpus": [
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000001", "localIndex": 0 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000002", "localIndex": 1 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000003", "localIndex": 2 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000004", "localIndex": 3 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000005", "localIndex": 4 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000006", "localIndex": 5 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000007", "localIndex": 6 },
+    { "uuid": "GPU-00000000-0000-0000-0000-000000000008", "localIndex": 7 }
+  ],
+  "mounts": {
+    "temporary": { "path": "/mnt/a800-scratch", "source": "/dev/mapper/a800-scratch" },
+    "persistent": { "path": "/mnt/a800-data", "source": "/dev/mapper/a800-data" }
+  },
+  "sources": {
+    "GPU_OBSERVATION": "A800_NODE_COLLECTOR_V1",
+    "NODE_WATERMARK": "A800_NODE_COLLECTOR_V1",
+    "RESOURCE_USAGE_LOG": "A800_NODE_COLLECTOR_V1"
+  },
+  "intervalSeconds": 10,
+  "evidenceMaxAgeSeconds": 30,
+  "commandTimeoutSeconds": 8,
+  "requestTimeoutSeconds": 4,
+  "maxAttempts": 3,
+  "testOnly": false
+}
