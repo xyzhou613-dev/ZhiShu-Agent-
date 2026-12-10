@@ -215,22 +215,30 @@ final class ComputeRequestService {
         return request;
     }
 
-    private static void verifyReferences(JdbcTemplate jdbc, Submission submission) {
-        jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM employee WHERE id = ?) AS employee_exists,
-                       EXISTS(SELECT 1 FROM project WHERE id = ?) AS project_exists,
-                       EXISTS(SELECT 1 FROM task_type WHERE id = ?) AS task_type_exists
+    record References(String employeeCode, String projectName, String taskTypeName) {}
+
+    References validateDraft(JsonNode body) {
+        return verifyReferences(store.jdbc(), validate(body));
+    }
+
+    Long taskTypeId(String code) {
+        var results = store.jdbc().queryForList("SELECT id FROM task_type WHERE type_code=?", Long.class, code);
+        return results.isEmpty() ? null : results.getFirst();
+    }
+
+    private static References verifyReferences(JdbcTemplate jdbc, Submission submission) {
+        return jdbc.queryForObject("""
+                SELECT (SELECT employee_code FROM employee WHERE id = ?) AS employee_code,
+                       (SELECT name FROM project WHERE id = ?) AS project_name,
+                       (SELECT name FROM task_type WHERE id = ?) AS task_type_name
                 """, (row, index) -> {
-            if (!row.getBoolean("employee_exists")) {
-                throw new BizException("员工不存在");
-            }
-            if (!row.getBoolean("project_exists")) {
-                throw new BizException("项目不存在");
-            }
-            if (!row.getBoolean("task_type_exists")) {
-                throw new BizException("任务类型不存在");
-            }
-            return null;
+            String employee = row.getString("employee_code");
+            String project = row.getString("project_name");
+            String task = row.getString("task_type_name");
+            if (employee == null) throw new BizException("员工不存在");
+            if (project == null) throw new BizException("项目不存在");
+            if (task == null) throw new BizException("任务类型不存在");
+            return new References(employee, project, task);
         }, submission.employeeId(), submission.projectId(), submission.taskTypeId());
     }
 

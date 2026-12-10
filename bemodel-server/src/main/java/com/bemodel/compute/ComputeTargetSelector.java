@@ -18,7 +18,7 @@ final class ComputeTargetSelector {
     ComputeTargetSelector(ObjectMapper json) { this.json = json; }
 
     Choice select(ComputeEvidenceService.Detail captured, ComputeRuleRunner.Snapshot rules, JsonNode settings) {
-        if (!captured.snapshot().sealed() || captured.snapshot().ruleSetId() != rules.ruleSetId())
+        if (!captured.snapshot().usableForProjection(rules.ruleSetId()))
             throw new BizException("目标选择需要同一生效集合的已封存快照");
         var ledgerEvidence = captured.evidence().stream().filter(e -> "PLATFORM_LEDGER".equals(e.source())).findFirst()
                 .orElseThrow(() -> new BizException("快照缺少平台账本"));

@@ -25,7 +25,12 @@ final class ComputeEvidenceService {
     record Evidence(long id, String source, String sourceRecordRef, Long observationId,
                     Instant observedAt, Instant validUntil, JsonNode values) {}
     record Snapshot(long id, Instant asOf, long ruleSetId, long nodeId, long requestId,
-                    String actor, boolean sealed, JsonNode manifest) {}
+                    String actor, boolean sealed, JsonNode manifest) {
+        boolean usableForProjection(long activeRuleSet) {
+            // Unsaved drafts have no database identity and are used only within a read-only forecast.
+            return ruleSetId == activeRuleSet && (sealed || id == 0 && requestId == 0);
+        }
+    }
     record Detail(Snapshot snapshot, List<Evidence> evidence, boolean authorizesExecution) {}
 
     private final ComputeDatabase.Store store;
@@ -60,28 +65,42 @@ final class ComputeEvidenceService {
     /** Caller uses REPEATABLE_READ, or READ_COMMITTED with node/group/request locks for workflow writes. */
     Detail capture(JsonNode body, ComputeRuleRunner.Snapshot rules, Instant asOf) {
         validateRequest(body);
+        return capture(body, rules, asOf, null);
+    }
+
+    Detail readDraft(String nodeKey, JsonNode draft, ComputeRuleRunner.Snapshot rules, Instant asOf) {
+        return capture(json.createObjectNode().put("nodeKey", nodeKey), rules, asOf, draft);
+    }
+
+    private Detail capture(JsonNode body, ComputeRuleRunner.Snapshot rules, Instant asOf, JsonNode draft) {
         JdbcTemplate j = store.jdbc();
         var nodes = j.queryForList("SELECT id,node_key,memory_capacity_bytes,memory_reserved_bytes,temporary_capacity_bytes,persistent_capacity_bytes FROM compute_node WHERE node_key=?", body.path("nodeKey").asText());
         if (nodes.size() != 1) throw new BizException("节点不存在");
         var node = nodes.getFirst(); long nodeId = ((Number) node.get("id")).longValue();
-        var requests = j.queryForList("""
-                SELECT r.id,r.status,r.employee_id,r.project_id,r.task_type_id,r.requested_gpu_count,
-                       r.requested_resource_spec,t.type_code,t.priority
-                FROM compute_request r JOIN task_type t ON t.id=r.task_type_id WHERE r.id=?
-                """, body.path("requestId").longValue());
-        if (requests.size() != 1) throw new BizException("算力申请不存在");
-        var request = requests.getFirst();
+        long requestId = body.path("requestId").longValue();
         var ledger = json.createObjectNode();
         ledger.set("node", json.valueToTree(node));
-        var requestValues = json.valueToTree(request);
-        ((ObjectNode) requestValues).set("requested_resource_spec", read(request.get("requested_resource_spec").toString()));
-        ledger.set("request", requestValues);
-        var activeJobs = j.queryForList("""
+        if (draft == null) {
+            var requests = j.queryForList("""
+                    SELECT r.id,r.status,r.employee_id,r.project_id,r.task_type_id,r.requested_gpu_count,
+                           r.requested_resource_spec,t.type_code,t.priority
+                    FROM compute_request r JOIN task_type t ON t.id=r.task_type_id WHERE r.id=?
+                    """, requestId);
+            if (requests.size() != 1) throw new BizException("算力申请不存在");
+            var request = requests.getFirst();
+            var values = (ObjectNode) json.valueToTree(request);
+            values.set("requested_resource_spec", read(request.get("requested_resource_spec").toString()));
+            ledger.set("request", values);
+        } else {
+            ledger.putObject("request").put("requested_gpu_count", draft.path("requestedGpuCount").intValue())
+                    .set("requested_resource_spec", draft.path("requestedResourceSpec"));
+        }
+        var activeJobs = draft != null ? List.<Map<String, Object>>of() : j.queryForList("""
                 SELECT j.id,j.request_id,j.task_type_id,j.effective_gpu_count,j.effective_resource_spec,j.status,t.type_code,t.priority
                 FROM active_job a JOIN compute_job j ON j.id=a.job_id AND j.request_id=a.request_id
                 JOIN task_type t ON t.id=j.task_type_id
                 WHERE a.request_id=?
-                """, body.path("requestId").longValue());
+                """, requestId);
         if (!activeJobs.isEmpty()) {
             ObjectNode job = json.valueToTree(activeJobs.getFirst());
             job.set("effective_resource_spec", read(activeJobs.getFirst().get("effective_resource_spec").toString()));
@@ -154,7 +173,7 @@ final class ComputeEvidenceService {
                 """, nodeId, utc(asOf));
         var issues = new ArrayList<String>();
         var pending = new ArrayList<Evidence>();
-        pending.add(new Evidence(0, "PLATFORM_LEDGER", "node:" + nodeId + "/request:" + body.path("requestId").asLong(),
+        pending.add(new Evidence(0, "PLATFORM_LEDGER", "node:" + nodeId + (draft == null ? "/request:" + requestId : "/draft"),
                 null, asOf, asOf, ledger));
         if (cards.isEmpty()) issues.add("MISSING_GPU_INVENTORY");
         for (var card : cards) collect(pending, issues, observations, "GPU", ((Number) card.get("id")).longValue(),
@@ -167,11 +186,15 @@ final class ComputeEvidenceService {
         }
         manifest.set("issues", json.valueToTree(issues));
         manifest.put("usable", issues.isEmpty());
+        String actor = Objects.requireNonNullElse(CurrentUser.username(), "system");
+        if (draft != null) {
+            return new Detail(new Snapshot(0, asOf, rules.ruleSetId(), nodeId, 0, actor, false, manifest),
+                    List.copyOf(pending), false);
+        }
         long id = ComputeReleaseBridge.insert(j, """
                 INSERT INTO evidence_snapshot(as_of,rule_set_id,node_id,request_id,actor,manifest)
                 VALUES(?,?,?,?,?,?)
-                """, utc(asOf), rules.ruleSetId(), nodeId, body.path("requestId").longValue(),
-                Objects.requireNonNullElse(CurrentUser.username(), "system"), manifest.toString());
+                """, utc(asOf), rules.ruleSetId(), nodeId, requestId, actor, manifest.toString());
         for (var e : pending) j.update("""
                 INSERT INTO evidence(snapshot_id,source,source_record_ref,observation_id,observed_at,valid_until,values_json)
                 VALUES(?,?,?,?,?,?,?)

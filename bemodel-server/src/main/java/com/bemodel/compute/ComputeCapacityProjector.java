@@ -23,7 +23,7 @@ final class ComputeCapacityProjector {
 
     private Projection calculate(ComputeEvidenceService.Detail captured,ComputeRuleRunner.Snapshot rules,JsonNode settings,JsonNode proposal) {
         JsonNode ledger=captured.evidence().stream().filter(e->"PLATFORM_LEDGER".equals(e.source())).findFirst().orElseThrow().values();
-        if(!captured.snapshot().sealed() || captured.snapshot().ruleSetId()!=rules.ruleSetId())throw new BizException("容量投影需要同一集合的已封存快照");
+        if(!captured.snapshot().usableForProjection(rules.ruleSetId()))throw new BizException("容量投影需要同一集合的已封存快照");
         ComputeTargetSelector.validateLayout(ledger,settings);
         String mode=proposal.path("mode").asText("PLAN"); boolean restore="RESTORE".equals(mode);
         var checks=new ArrayList<Check>();

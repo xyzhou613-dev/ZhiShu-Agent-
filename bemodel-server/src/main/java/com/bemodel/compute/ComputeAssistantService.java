@@ -12,10 +12,10 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 
 /**
- * M-12 算力助手：把自然语言问题接到已有只读接口和两个受控写动作上。
+ * 算力助手：把自然语言问题接到已有查询、草稿规划和受控动作上。
  *
  * <p>回答只复述后端返回值，不生成“已批准/已启动”等结论；事实段附带申请、决策、快照、告警编号，
- * 便于回到追溯页核对。写动作必须二次确认，且只调用 M-16 已授权的停止/取消接口。</p>
+ * 便于回到追溯页核对。提交、停止和取消均须二次确认，并沿用 M-16 的授权。</p>
  */
 @Service
 @Profile("compute")
@@ -36,11 +36,13 @@ final class ComputeAssistantService {
     private final DeepSeekClient llm;
     private final ObjectMapper json;
     private final ComputeKnowledgeService knowledge;
+    private final ComputeAssistantPlanning planning;
 
     ComputeAssistantService(ComputeGroupQuery groups, ComputeRequestService requests, ComputeWorkflowService workflows,
                             ComputeQueueService queue, ComputeAlertService alerts, ComputeGovernanceService governance,
                             ComputeTraceService traces, ComputeRuntimeSettings settings, ComputeDatabase.Store store,
-                            DeepSeekClient llm, ObjectMapper json, ComputeKnowledgeService knowledge) {
+                            DeepSeekClient llm, ObjectMapper json, ComputeKnowledgeService knowledge,
+                            ComputeAssistantPlanning planning) {
         this.groups = groups;
         this.requests = requests;
         this.workflows = workflows;
@@ -53,6 +55,7 @@ final class ComputeAssistantService {
         this.llm = llm;
         this.json = json;
         this.knowledge = knowledge;
+        this.planning = planning;
     }
 
     private record Answer(String intent, Long id, String text, Object facts, List<Map<String, Object>> citations,
@@ -60,8 +63,14 @@ final class ComputeAssistantService {
     }
 
     Map<String, Object> ask(String question) {
+        return ask(question, null);
+    }
+
+    Map<String, Object> ask(String question, JsonNode draft) {
         String text = question == null ? "" : question.trim();
+        if (draft != null) return planning.ask(text, draft);
         var parsed = ComputeAssistantRouter.parse(text);
+        if ("REQUEST_DRAFT".equals(parsed.intent())) return planning.ask(text, null);
         String mode = "RULE";
         if (parsed.modelEligible()) {
             if (llm.enabled()) {
@@ -347,6 +356,14 @@ final class ComputeAssistantService {
         return new Answer("CANCEL_REQUEST", request, text,
                 Map.of("requestId", request, "status", detail.request().status()),
                 List.of(Map.of("kind", "REQUEST", "id", request)), true);
+    }
+
+    Map<String, Object> preview(JsonNode draft) {
+        return planning.preview(draft);
+    }
+
+    Map<String, Object> submitRequest(JsonNode body) {
+        return planning.confirm(body);
     }
 
     Map<String, Object> action(String intentText, long id, boolean confirm) {

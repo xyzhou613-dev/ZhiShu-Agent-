@@ -74,7 +74,7 @@ enum ComputeOperation {
     KNOWLEDGE_QUERY("查询算力规则说明与操作手册", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     MCP_QUERY("调用算力 MCP 只读工具", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     ASSISTANT_QUERY("算力助手问答", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
-    ASSISTANT_ACTION("算力助手停止或取消", Kind.WRITE, "ADMIN", "EDITOR"),
+    ASSISTANT_ACTION("算力助手提交、停止或取消", Kind.WRITE, "ADMIN", "EDITOR"),
 
     RUNTIME_QUERY("查询运行环境", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),    ACCESS_POLICY_QUERY("查询权限目录", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),
     FIELD_POLICY_QUERY("查询字段敏感标注", Kind.READ, "ADMIN", "EDITOR", "REVIEWER", "VIEWER"),

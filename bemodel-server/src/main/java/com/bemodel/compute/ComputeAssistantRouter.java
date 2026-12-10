@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 /**
  * M-12 算力助手意图路由（确定性优先）。
  *
- * <p>只把自然语言映射到固定的只读工具和两个受控写动作，不接受自由 SQL、脚本或任意接口名。
+ * <p>只把自然语言映射到固定的只读工具、申请草稿和受控写动作。
  * 规则未命中时才交给 LLM 分类，LLM 只能从同一组枚举里选，并必须给出可校验的数字编号；
  * 任何解析失败都退回“请补充信息”，不猜测编号，也不根据问题内容生成业务事实。</p>
  */
@@ -48,6 +48,7 @@ final class ComputeAssistantRouter {
             Long id = numberAfter(q, "流程", "步骤", "编号");
             return id == null ? clarify("请提供流程编号，例如“流程 2 的进度”。") : new Parsed("WORKFLOW", id, null);
         }
+        if (ComputeAssistantPlanning.isApplication(q)) return new Parsed("REQUEST_DRAFT", null, null);
         if (has(q, "作业", "任务")) {
             Long id = numberAfter(q, "作业", "任务", "编号");
             return id == null ? clarify("请提供作业编号，例如“作业 2 的状态”。") : new Parsed("JOB", id, null);

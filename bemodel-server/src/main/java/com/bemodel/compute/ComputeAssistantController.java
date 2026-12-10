@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Locale;
 
-/** M-12 算力助手入口：问答只读，停止/取消必须二次确认并单独授权。 */
+/** 算力助手问答、申请规划及受控动作。 */
 @RestController
 @Profile("compute")
 @RequestMapping("/api/compute/assistant")
@@ -23,13 +23,21 @@ final class ComputeAssistantController {
         if (!question.isTextual() || question.asText().isBlank()) throw new BizException("请先输入要问的问题");
         String text = question.asText().trim();
         if (text.length() > 500) throw new BizException("问题不能超过 500 个字符");
-        return Result.ok(assistant.ask(text));
+        return Result.ok(assistant.ask(text, body.get("draft")));
+    }
+
+    @PostMapping("/plan")
+    @ComputeAccess(ComputeOperation.REQUEST_SUBMIT)
+    Result<?> preview(@RequestBody JsonNode body) {
+        if (!body.isObject() || body.size() != 1 || !body.has("draft")) throw new BizException("请提供 draft 对象");
+        return Result.ok(assistant.preview(body.path("draft")));
     }
 
     @PostMapping("/actions")
     @ComputeAccess(ComputeOperation.ASSISTANT_ACTION)
     Result<?> action(@RequestBody JsonNode body) {
         String intent = body.path("intent").asText("").trim().toUpperCase(Locale.ROOT);
+        if ("SUBMIT_REQUEST".equals(intent)) return Result.ok(assistant.submitRequest(body));
         JsonNode identifier = body.path("id");
         if (!identifier.isIntegralNumber() || !identifier.canConvertToLong()) throw new BizException("编号必须是有效正整数");
         long id = identifier.asLong();

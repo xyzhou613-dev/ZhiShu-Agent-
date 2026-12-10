@@ -57,6 +57,33 @@ final class ComputeCapacityProjectionService {
         return tx.execute(status->projectLocked(body,runner.pinActive(),ComputeEvidenceService.now()));
     }
 
+    record DraftForecast(Instant asOf, Long ruleSetId, String targetGroupCode, String feasibility,
+                         String selectionStatus, List<String> reasons) {}
+
+    DraftForecast forecast(String nodeKey, JsonNode draft) {
+        var tx = store.transactions();
+        tx.setReadOnly(true);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return tx.execute(status -> {
+            var now = ComputeEvidenceService.now();
+            try {
+                var rules = runner.pinActive();
+                var captured = evidence.readDraft(nodeKey, draft, rules, now);
+                var settings = read(store.jdbc().queryForObject("SELECT settings FROM rule_set WHERE id=?", String.class, rules.ruleSetId()));
+                var calculated = new ComputeCapacityProjector(json).project(captured, rules, settings, json.createObjectNode());
+                var target = calculated.output().path("targetSelection");
+                var reasons = new java.util.LinkedHashSet<String>();
+                target.path("blockingReasons").forEach(reason -> reasons.add(reason.asText()));
+                calculated.checks().stream().filter(check -> check.result() == ComputeRuleEvaluator.Status.FAIL
+                        || check.result() == ComputeRuleEvaluator.Status.ERROR).forEach(check -> reasons.add(check.reasonCode()));
+                return new DraftForecast(now, rules.ruleSetId(), calculated.targetGroupCode(), calculated.feasibility(),
+                        target.path("selectionStatus").asText("WAITING"), List.copyOf(reasons));
+            } catch (BizException e) {
+                return new DraftForecast(now, null, null, "UNKNOWN", "UNAVAILABLE", List.of(e.getMessage()));
+            }
+        });
+    }
+
     Detail projectLocked(JsonNode body,ComputeRuleRunner.Snapshot rules,Instant asOf) {
             var captured=evidence.capture(body,rules,asOf);
             JsonNode settings=read(store.jdbc().queryForObject("SELECT settings FROM rule_set WHERE id=?",String.class,rules.ruleSetId()));
