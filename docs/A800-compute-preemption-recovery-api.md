@@ -1,12 +1,12 @@
 # A／B 组训练抢占、接续与原部署恢复（模拟）
 
-业务基线为《A800 算力本体评审稿 v0.7》，基础表沿用数据库 v0.2。本次扩展已有 N-11 推进器、N-07 正式预留、N-12 动作和 N-13 持久模拟器，支持 A 组三卡／四卡训练和 B 组两卡训练抢占各自组内的常驻部署。训练退出后优先让位给合格队首，最终按首次固定的修订恢复部署。空闲 FLEX 单卡仍走原路径。
+业务基线为《A800 算力本体评审稿 v0.7》，基础表沿用数据库 v0.2。本次扩展已有 N-11 推进器、N-07 正式预留、N-12 动作和 N-13 持久模拟器，支持 A 组三卡／四卡训练和 B 组单卡／两卡训练抢占各自组内的常驻部署。训练退出后优先让位给合格队首，最终按首次固定的修订恢复部署。单卡优先选择健康空闲的 FLEX。FLEX 被占、已有预留或健康不满足时，单卡重选 B 组。
 
-N-08 原子交接、N-09 让位／恢复／等待资源及 N-14 原部署恢复覆盖 A／B 组模拟。三卡作业在 `allocation_gpu` 中只记录三张使用卡，整组仍由该作业持有。第四张卡随组保留，模型 A 的恢复须校验全部四张卡。两组使用同一流程和现有业务表。
+N-08 原子交接、N-09 让位／恢复／等待资源及 N-14 原部署恢复覆盖 A／B 组模拟。三卡作业在 `allocation_gpu` 中只记录三张使用卡，整组仍由该作业持有。第四张卡随组保留，模型 A 的恢复须校验全部四张卡。B 组单卡只写一条 `allocation_gpu`。常态按本地卡号优先选择满足健康和显存要求的 04，另一张随组保留。恢复模型 B 时两张卡都要满足整组条件。两组使用同一流程和现有业务表。
 
 ## 与原文档、样例的差异
 
-- 原单卡文档排除 B 组；现在增加下述分支，接口仍为 `/api/compute/workflows`。原 N-07 的 PENDING 仍只代表预留，不能等同实际持有。
+- 单卡直通 FLEX 和 B 组抢占都使用 `/api/compute/workflows`。N-07 的 PENDING 表示待生效预留，交接确认后才形成实际持有。
 - 样例模型 A 已标记为可抢占，实际持有使用修订 #1。请通过部署 #1 的恢复登记接口显式声明该修订的每卡显存、互联要求和 harness 团队。
 - 原 RESTORE 投影因缺少每卡显存、互联需求而返回 `UNKNOWN_RESTORE_GPU_REQUIREMENTS`。现在仅在显式引用新的恢复需求登记时才进行完整检查；没有登记的旧调用仍返回未知。
 - 样例模型 B 已配置 `preemptible=true`，实际开放持有指向 `deployment_revision=2`。该修订有内存、临时盘和持久盘需求，但缺少恢复 GPU 需求及 harness 责任。V15 不补造这些历史字段，必须由负责人为未来执行显式登记。登记中的 NONE 表示**没有互联要求**，不表示已探测出组互联能力。NVLINK / PCIE 在当前硬件能力未登记时明确阻断。
@@ -31,7 +31,9 @@ N-08 原子交接、N-09 让位／恢复／等待资源及 N-14 原部署恢复�
 
 revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订须属于部署，团队须存在。gpuInterconnect 为 NONE / NVLINK / PCIE；declaration 为非空、最多 512 字符的说明。内存和两类磁盘仍读取该修订的字节值。响应 `data` 是新登记记录，沿用数据库字段名，包含 id、revision_id、vram_bytes_per_gpu、gpu_interconnect、harness_team_id、declaration、declared_by、created_at；时间按 UTC 解释。
 
-创建流程时，在资源事务中核对 N-07 回执中的恢复修订是否仍是实际持有修订、是否仍可抢占、是否为 A 组三卡／四卡或 B 组两卡 TRAINING，再固定原 hold、修订和最新显式登记。通知对象由部署负责人、负责人团队、项目关联团队及显式 harness 团队推导、去重并固定。无依据时创建失败，尚未通知或摘流；已有正式预留保留，可补齐登记后用同一 receipt.id 再创建。
+正式预留和创建流程使用相同的卡数组合。FLEX 支持单卡直通，B 组支持一至两卡训练抢占或接力，A 组支持三至四卡。为占用中的常驻部署做抢占预留时，检查实际持有修订的恢复需求登记。缺登记、互联能力待核对或整组恢复显存不足时返回 WAITING，保留队列顺序，补齐条件后可重新尝试正式预留。
+
+创建流程时，在资源事务中复核 N-07 回执的实际持有、抢占条件和恢复登记，再固定原 hold、修订及登记。通知对象由部署负责人、负责人团队、项目关联团队及显式 harness 团队推导、去重并固定。已有旧回执仍可补齐登记后重试创建。
 
 登记和 deployment_revision 不允许 UPDATE / DELETE；应追加新记录或新修订。流程一旦固定原部署、原 hold、恢复修订、需求登记及通知对象，也不能改写。后续登记、current_revision_id 变化不影响进行中的恢复。恢复成功后的实际持有可能仍指向旧修订，这是如实保留原现场；不擅自把新配置当成已部署。
 
@@ -57,7 +59,7 @@ revisionId、vramBytesPerGpu、harnessTeamId 均为正的 long 整数；修订�
 
 详情增加 original_deployment_id、original_hold_id、restore_revision_id、restore_spec_id、recovery_state、last_closure_decision_id。OWED 为尚待恢复；WAITING 为等待资源；TRANSFERRED 为责任已交给接续流程；RESTORING 为恢复资源已保留；CHECKING 为部署已启动但仍待健康和接流量；RESTORED 表示恢复及接流量已确认；NOT_REQUIRED 表示撤销发生在未改变原部署时。训练结束不等于流程完成。
 
-交接成功后前一流程结束，接续流程的 `continuation_of_workflow_id` 指向它。接续流程继承同一原部署、卡组、原持有、固定修订、恢复需求及通知对象，直接从 `CONTINUE_HANDOVER` 进入训练。取消未交卡的接续训练会撤销待生效预留并回到收尾。已交卡的接续训练取消或启动失败时，按原动作编号核对和停止，收到退出确认后再回收。最后一个持有恢复责任的流程负责启动原部署，健康检查通过后接回流量。
+B 组单卡作业退出后，可把整组让给仍以 B 为目标且通过核验的单卡或两卡队首。单卡队首如果在重评时改去 FLEX，原 B 流程继续判断恢复或等待。交接成功后前一流程结束，接续流程的 `continuation_of_workflow_id` 指向它。接续流程继承同一原部署、卡组、原持有、固定修订、恢复需求及通知对象，直接从 `CONTINUE_HANDOVER` 进入训练。取消未交卡的接续训练会撤销待生效预留并回到收尾。已交卡的接续训练取消或启动失败时，按原动作编号核对和停止，收到退出确认后再回收。最后一个持有恢复责任的流程负责启动原部署，健康检查通过后接回流量。
 
 `last_error` 保留等待或异常原因。资源等待时可手动 `advance` 触发重评，启用已有轮询时也会按 `next_run_at` 重评。CLOSURE 的 HANDOFF / RESTORE / WAIT_RESOURCE 都引用本流程的 SUBMISSION 决策，重评通过 `supersedes_decision_id` 保留前次判断。已有动作继续按本流程的正式预留和提交决策关联。
 
@@ -143,7 +145,7 @@ compute:
 
 模拟器及自动推进默认关闭。开启模拟器时，B 流程在需要观测的步骤从持久模拟节点采集新记录；绝不刷新旧观测时间。TTL 为 1～300 秒，仍受已发布 R-11 和数据资产 maxAgeSeconds 限制；复制配置样例后可用 COMPUTE_WORKFLOW_EVIDENCE_TTL_SECONDS 设置。DEPLOYMENT 观测包含 revisionId、running、acceptingTraffic、inFlightRequests、healthy；当前复用 NODE_WATERMARK 的发布来源及年龄策略，单独的部署数据资产留待后续。来源必须显式登记为 A800_SIMULATOR_V1 后发布，不能冒用真实来源。
 
-`GET /api/compute/runtime` 增加 recoveryWorkflowEnabled 能力标记。工作台在此能力启用时展示 B 组两卡、A 组三卡和 A 组四卡选项、显式恢复登记、原部署与原组、固定版本、责任状态及异常。VIEWER / REVIEWER 仅查询流程摘要；登记和写操作限 ADMIN / EDITOR，安全重试仅 ADMIN。流程列表/详情移除内部通知对象及领取令牌；Agent 仍走原白名单投影，不加入配置、通知对象或原始回执。
+`GET /api/compute/runtime` 增加 recoveryWorkflowEnabled 能力标记。工作台在此能力启用时展示单卡、B 组两卡、A 组三卡和 A 组四卡选项，以及显式恢复登记、固定版本、责任及异常。单卡表单仅填写卡数，队列和流程使用后端返回的目标组。VIEWER / REVIEWER 仅查询流程摘要；登记和写操作限 ADMIN / EDITOR，安全重试仅 ADMIN。流程列表/详情移除内部通知对象及领取令牌；Agent 仍走原白名单投影，不加入配置、通知对象或原始回执。
 
 ## 隔离验证与操作
 
@@ -161,4 +163,4 @@ mvn -f bemodel-server/pom.xml '-Dtest=ComputePreemptionDatabaseTest,ComputeRecov
 
 恢复状态页面可为 `ComputeBWorkflowHttpTest` 设置 `COMPUTE_RECOVERY_BROWSER_DIR` 指向本轮新建的临时目录。测试会写入 `browser-ready.json`，包括临时后端地址、正常恢复、等待资源、人工处理的流程编号及申请编号。将 Vite 的 `VITE_API_TARGET` 指到该后端。在工作台核对正常恢复五步和等待下次检查时间，再从告警打开失败动作，使用就绪文件中的原因执行重试，检查工作台和追溯结果。完成后在该目录创建 `browser-done`，HTTP 测试继续核对发送次数及账本。等待上限为 12 分钟。
 
-若缺少数据库、浏览器或测试失败，必须记录未验证项；不能把条件跳过当作通过。`ComputePreemptionDatabaseTest` 额外覆盖 A 组三卡与四卡双向接力、卡数与整组持有、固定版本、恢复容量不足、第四张卡异常及健康检查后接回流量。
+若缺少数据库、浏览器或测试失败，必须记录未验证项；不能把条件跳过当作通过。`ComputePreemptionDatabaseTest` 覆盖 B 组单卡的 FLEX 回退、B 组等待、队列改选、单卡与两卡接力和两卡恢复，也覆盖 A 组三卡与四卡双向接力、卡数与整组持有、固定版本、恢复容量不足、第四张卡异常及健康检查后接回流量。

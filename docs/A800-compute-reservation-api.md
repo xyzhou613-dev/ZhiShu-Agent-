@@ -58,9 +58,9 @@ POST 的 `data` 字段：
 
 写入前及事务返回前都按服务端当前时间再次检查观测有效性；提交前过期报“证据在提交前过期，请重评后重试”，整个事务回滚。其他写入失败也整体回滚。成功提交后发布资源变化事件；自动重评是否启用按 N-06 配置，轮询本身不会自动调用预留接口。
 
-若 B 组由模型 B 实际持有且满足暂停条件，可以为训练写入 PENDING，同时固定实际持有修订用于后续恢复；模型 B 的 hold_period 和 current_hold_id 保持原状。N-07 不停止模型、不切换持有、不将分配置为 OCCUPIED，也不创建容器执行流程；这些留给后续执行条目。
+若 B 组由模型 B 实际持有且满足暂停条件，可以为符合条件的一至两卡训练写入 PENDING，同时固定实际持有修订用于后续恢复；模型 B 的 hold_period 和 current_hold_id 保持原状。N-07 不停止模型、不切换持有、不将分配置为 OCCUPIED，也不创建容器执行流程；这些留给后续执行条目。
 
-V15 已将正式回执接入 [B 组抢占恢复流程](A800-compute-preemption-recovery-api.md)。创建流程还须为实际修订显式登记恢复 GPU 需求和 harness 责任；缺失时不能通知或摘流。恢复中的容量保留计入所有组的后续投影；原组尚欠恢复时 N-07 返回 GROUP_RECOVERY_OWED，已进入恢复预留时返回 GROUP_RESTORING。V16 的 B 组收尾可在同一事务内为合格队首创建正式回执并移交恢复责任，仍使用原接口查询回执。旧样例分配不能替代正式回执。
+V15 已将正式回执接入 [B 组抢占恢复流程](A800-compute-preemption-recovery-api.md)。正式预留时检查实际修订的恢复 GPU 需求和 harness 登记。缺失返回 `MISSING_RESTORE_REQUIREMENTS`，互联能力未知返回 `UNKNOWN_INTERCONNECT`，整组恢复显存不足返回 `RESTORE_VRAM_INSUFFICIENT`，申请仍在队列。只支持 FLEX 单卡无部署直通。无原部署或恢复责任的其他卡组返回 `UNSUPPORTED_DIRECT_WORKFLOW_TARGET`。创建流程会在启动前再次校验实际持有和恢复登记。恢复中的容量保留计入所有组的后续投影；原组尚欠恢复时 N-07 返回 GROUP_RECOVERY_OWED，已进入恢复预留时返回 GROUP_RESTORING。V16 的 B 组收尾可在同一事务内为合格队首创建正式回执并移交恢复责任，仍使用原接口查询回执。旧样例分配不能替代正式回执。
 
 详情返回 `receipt`、`decisions`、`checks`。后两项字段沿用数据库命名，例如 `previous_decision_id`、`rule_code`、`rule_version_id`、`definition_version`、`reason_code`；`facts` 和 `output` 为 JSON 对象。快照全文可通过 `GET /api/compute/evidence-snapshots/{snapshotId}` 查询。分页返回沿用 `list/total/pageNum/pageSize`。
 
